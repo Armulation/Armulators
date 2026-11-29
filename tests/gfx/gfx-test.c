@@ -631,6 +631,36 @@ static void* glFunction(const char* name) {
 	return (void*) eglGetProcAddress(name);
 }
 
+// A texture made by GL itself, the way a core's context sharing the device's would, with a fence after
+// it. gfx wraps it, waits for the fence, draws from it and reads the result back.
+static void testGlWrap(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	void (*genTextures)(int, unsigned*) = glFunction("glGenTextures");
+	void (*bindTexture)(unsigned, unsigned) = glFunction("glBindTexture");
+	void (*texImage2D)(unsigned, int, int, int, int, int, unsigned, unsigned, const void*) = glFunction("glTexImage2D");
+	void (*texParameteri)(unsigned, unsigned, int) = glFunction("glTexParameteri");
+	void (*deleteTextures)(int, const unsigned*) = glFunction("glDeleteTextures");
+	void* (*fenceSync)(unsigned, unsigned) = glFunction("glFenceSync");
+	CHECK(genTextures && bindTexture && texImage2D && texParameteri && deleteTextures && fenceSync, "no GL functions");
+	unsigned name = 0;
+	static const uint8_t texels[4] = { 30, 60, 200, 255 };
+	genTextures(1, &name);
+	bindTexture(0x0DE1, name);
+	texImage2D(0x0DE1, 0, 0x8058, 1, 1, 0, 0x1908, 0x1401, texels);
+	texParameteri(0x0DE1, 0x813D, 0);
+	gfxGlWait(d, fenceSync(0x9117, 0));
+	GfxTexture* wrapped = gfxGlWrap(d, name, 1, 1, GFX_FORMAT_RGBA8);
+	GfxTexture* out = target(d, 8, 8, GFX_FORMAT_RGBA8);
+	CHECK(wrapped && out, "no texture: %s", gfxError(d));
+	beginCleared(d, out, 0, 0, 0, 0);
+	drawTextured(d, p, wrapped, 0);
+	gfxEndPass(d);
+	const uint8_t* px = readAll(d, r, out, 8, 8);
+	CHECK(px && pixel(px, 8, 4, 4) == 0x1e3cc8ffu, "drawn %08x", px ? pixel(px, 8, 4, 4) : 0);
+	gfxDestroyTexture(d, wrapped);
+	gfxDestroyTexture(d, out);
+	deleteTextures(1, &name);
+}
+
 static void runGl(const char* name, bool es) {
 	config = name;
 	EGLDisplay const display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
@@ -665,6 +695,7 @@ static void runGl(const char* name, bool es) {
 			if (version >= (contextEs ? 31 : 43)) {
 				testCompute(d, &p, r);
 			}
+			testGlWrap(d, &p, r);
 		} else {
 			fprintf(stderr, "[%s] no programs: %s\n", config, gfxError(d));
 			++failures;
@@ -678,6 +709,37 @@ static void runGl(const char* name, bool es) {
 		if (errors) {
 			fprintf(stderr, "[%s] %d GL errors\n", config, errors);
 			++failures;
+		}
+		// Programs kept between runs. A second device on the same folder loads them from it and draws with
+		// them, if the driver gives program binaries back.
+		char folder[] = "/tmp/gfx-test-gl-XXXXXX";
+		CHECK(mkdtemp(folder), "no folder for the cache");
+		int loaded[2] = { 0, 0 };
+		for (int run = 0; run < 2; ++run) {
+			GfxDevice* c = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glFunction, .log = logged, .debug = true, .cacheDirectory = folder },
+			                           error, sizeof error);
+			CHECK(c, "no device: %s", error);
+			struct Programs q;
+			GfxReadback* rc = gfxCreateReadback(c, W * H * 4);
+			if (programs(c, &q) && rc) {
+				testTriangles(c, &q, rc);
+				testTextures(c, &q, rc);
+			}
+			loaded[run] = gfxGlProgramsLoaded(c);
+			gfxDestroyReadback(c, rc);
+			gfxDestroyProgram(c, q.color);
+			gfxDestroyProgram(c, q.textured);
+			gfxDestroyProgram(c, q.fill);
+			gfxDestroy(c);
+		}
+		char command[256];
+		snprintf(command, sizeof command, "rm -rf %s", folder);
+		(void) !system(command);
+		if (loaded[1] == 0) {
+			printf("[%s] no program binaries from this driver: the cache is left out\n", config);
+		} else {
+			CHECK(loaded[0] == 0 && loaded[1] >= 2, "programs taken from the cache: %d, then %d", loaded[0], loaded[1]);
+			printf("[%s] the second device took %d programs from the cache\n", config, loaded[1]);
 		}
 	}
 	eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

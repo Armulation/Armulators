@@ -377,6 +377,14 @@ GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* inf
 			d->gl.TexImage2D(GL_TEXTURE_2D, 0, (GLint) f.internal, t->width, t->height, 0, f.format, f.type, NULL);
 		}
 		d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+		// A BGRA8 texture that's only sampled keeps its bytes in the order they come, and red and blue are
+		// swapped as it's read. That saves a swap on the CPU for every picture, since GLES has no BGRA format
+		// to upload it as.
+		if (t->format == GFX_FORMAT_BGRA8 && !(t->usage & (GFX_TEXTURE_TARGET | GFX_TEXTURE_STORAGE))) {
+			d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, GL_BLUE);
+			d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, GL_RED);
+			t->swizzled = true;
+		}
 	}
 	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
 	d->used += (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
@@ -398,15 +406,39 @@ void gglTextureFree(struct GglDev* d, struct GglTex* t) {
 	if (t->framebuffer) {
 		d->gl.DeleteFramebuffers(1, &t->framebuffer);
 	}
+	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
 	if (t->renderbuffer) {
 		d->gl.DeleteRenderbuffers(1, &t->renderbuffer);
-	} else {
+	} else if (!t->wrapped) {
 		d->gl.DeleteTextures(1, &t->name);
 	}
-	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
-	d->used -= (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
+	if (!t->wrapped) {
+		d->used -= (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
+	}
 	GGL_UNLINK(d->textures, t);
 	free(t);
+}
+
+GfxTexture* gfxGlWrap(GfxDevice* device, unsigned texture, int width, int height, enum GfxFormat format) {
+	struct GglDev* d = GGL(device);
+	struct GglTex* t = calloc(1, sizeof *t);
+	if (!t || !texture) {
+		free(t);
+		gfxFail(device, texture ? "out of memory" : "no texture to wrap");
+		return NULL;
+	}
+	t->name = texture, t->width = width, t->height = height, t->format = format, t->samples = 1;
+	t->usage = GFX_TEXTURE_SAMPLED, t->wrapped = true;
+	GGL_LINK(d->textures, t);
+	return (GfxTexture*) t;
+}
+
+void gfxGlWait(GfxDevice* device, void* fence) {
+	struct GglDev* d = GGL(device);
+	if (fence) {
+		d->gl.WaitSync((GLsync) fence, 0, GL_TIMEOUT_IGNORED);
+		d->gl.DeleteSync((GLsync) fence);
+	}
 }
 
 void gglDestroyTexture(GfxDevice* device, GfxTexture* texture) {
@@ -440,8 +472,8 @@ void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 	size_t const bytes = (size_t) gfxFormatBytes(t->format), row = (size_t) width * bytes;
 	pitch = pitch ? pitch : row;
 	d->gl.BindTexture(GL_TEXTURE_2D, t->name);
-	if (t->format == GFX_FORMAT_BGRA8) {
-		// Swap red and blue a row at a time.
+	if (t->format == GFX_FORMAT_BGRA8 && !t->swizzled) {
+		// Swap red and blue a row at a time. This is a target's texture, which is drawn into as RGBA.
 		uint8_t* swapped = malloc(row);
 		for (int r = 0; swapped && r < height; ++r) {
 			const uint8_t* in = (const uint8_t*) pixels + (size_t) r * pitch;
@@ -483,8 +515,8 @@ static void blit(struct GglDev* d, struct GglTex* to, const int toRect[4], struc
 
 void gglCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height) {
 	struct GglTex *a = GGL_TEX(to), *b = GGL_TEX(from);
-	if (a->format != b->format && !(gfxFormatBytes(a->format) == 4 && gfxFormatBytes(b->format) == 4)) {
-		gfxFail(device, "a copy between textures of different formats");
+	if ((a->format != b->format && !(gfxFormatBytes(a->format) == 4 && gfxFormatBytes(b->format) == 4)) || a->swizzled != b->swizzled) {
+		gfxFail(device, "a copy between textures of different formats (or a BGRA texture only sampled and one drawn into)");
 		return;
 	}
 	int const toRect[4] = { toX, toY, width, height }, fromRect[4] = { fromX, fromY, width, height };
@@ -589,6 +621,7 @@ void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* textur
 	}
 	r->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 	r->format = t->format, r->pixels = width * height, r->fromBuffer = false, r->got = got, r->ready = false;
+	r->swizzled = t->swizzled;
 }
 
 void gglReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t size) {
@@ -643,7 +676,12 @@ static void unpack(struct GglReadback* r, const uint8_t* in) {
 			memcpy(out + (size_t) i * 4, p, 4);
 			break;
 		case GFX_FORMAT_BGRA8:
-			out[i * 4] = p[2], out[i * 4 + 1] = p[1], out[i * 4 + 2] = p[0], out[i * 4 + 3] = p[3];
+			// A texture that's only sampled kept its bytes in the order they came.
+			if (r->swizzled) {
+				memcpy(out + (size_t) i * 4, p, 4);
+			} else {
+				out[i * 4] = p[2], out[i * 4 + 1] = p[1], out[i * 4 + 2] = p[0], out[i * 4 + 3] = p[3];
+			}
 			break;
 		case GFX_FORMAT_RGB565: {
 			uint16_t const c = (uint16_t) ((p[0] * 31 + 127) / 255 << 11 | (p[1] * 63 + 127) / 255 << 5 | (p[2] * 31 + 127) / 255);

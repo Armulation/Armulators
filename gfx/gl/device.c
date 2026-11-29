@@ -52,6 +52,8 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 		return NULL;
 	}
 	d->options = *options;
+	d->options.cacheDirectory = NULL;
+	snprintf(d->cacheDirectory, sizeof d->cacheDirectory, "%s", options->cacheDirectory ? options->cacheDirectory : "");
 	d->base.backend = &backend;
 	d->base.log = options->log, d->base.user = options->user;
 	// Load GL's functions. The core ones must all be there, and the others are loaded where the context has
@@ -93,6 +95,13 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	if (!d->bufferStorage) {
 		d->gl.BufferStorage = NULL;
 	}
+	// Keep program binaries if the driver gives any back.
+	GLint formats = 0;
+	if (d->gl.ProgramParameteri && d->gl.GetProgramBinary && d->gl.ProgramBinary &&
+	    (d->es || d->version >= 41 || gglHas(d, "GL_ARB_get_program_binary"))) {
+		d->gl.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+	}
+	d->binaries = formats > 0 && d->cacheDirectory[0];
 	d->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &d->uniformAlign);
 	d->storageAlign = 16;
 	if (d->compute) {
@@ -217,6 +226,10 @@ int gfxGlVersion(GfxDevice* device, bool* es) {
 
 int gfxGlErrors(GfxDevice* device) {
 	return GGL(device)->debugErrors;
+}
+
+int gfxGlProgramsLoaded(GfxDevice* device) {
+	return GGL(device)->programsLoaded;
 }
 
 // ---- What gfx.c calls

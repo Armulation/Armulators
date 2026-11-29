@@ -101,15 +101,11 @@ static const char* sourceOf(struct GglDev* d, const struct ArmulatorsGlsl* g) {
 	return d->es ? g->es : g->desktop;
 }
 
-// Compiles one of the program's shaders for the context. version is the #version line every stage of
-// the program shares (GLSL ES only links stages of one version, so each gets the newest), and the
-// specialization constants are #defined.
-static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArmulatorsGlsl* g, const char* version, const uint32_t* specs) {
-	const char* source = sourceOf(d, g);
-	const char* body = strchr(source, '\n');
-	body = body ? body + 1 : source;
-	char defines[GFX_SPECS_MAX * 64] = "";
+// Writes the specialization constants into defines as #defines with SPIRV-Cross's names, and returns
+// their length.
+static size_t definesOf(struct GglProg* p, const uint32_t* specs, char* defines, size_t size) {
 	size_t at = 0;
+	defines[0] = 0;
 	for (int i = 0; i < p->specs; ++i) {
 		char value[48];
 		switch (p->specTypes[i]) {
@@ -132,12 +128,21 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 			snprintf(value, sizeof value, "%uu", specs[i]);
 			break;
 		}
-		at += (size_t) snprintf(defines + at, sizeof defines - at, "#define SPIRV_CROSS_CONSTANT_ID_%d %s\n", i, value);
+		at += (size_t) snprintf(defines + at, size - at, "#define SPIRV_CROSS_CONSTANT_ID_%d %s\n", i, value);
 	}
+	return at;
+}
+
+// Compiles one of the program's shaders for the context. The source is the #version line every stage
+// of the program shares (GLSL ES only links stages of one version, so each gets the newest), then the
+// defines, then the shader's body.
+static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArmulatorsGlsl* g, const char* version, const char* defines) {
+	const char* source = sourceOf(d, g);
+	const char* body = strchr(source, '\n');
+	body = body ? body + 1 : source;
 	const GLchar* parts[3] = { version, defines, body };
-	GLint const lengths[3] = { -1, (GLint) at, -1 };
 	GLuint const shader = d->gl.CreateShader(kind);
-	d->gl.ShaderSource(shader, 3, parts, lengths);
+	d->gl.ShaderSource(shader, 3, parts, NULL);
 	d->gl.CompileShader(shader);
 	GLint ok = 0;
 	d->gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
@@ -151,8 +156,68 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	return shader;
 }
 
-// Returns the program linked for these specialization constants, linking it the first time, with its
-// bindings set.
+// ---- Programs kept between runs. Each linked program's binary, as the driver gives it back, goes in a
+// file named by a hash of the GPU, the driver and the program's sources, its constants' defines included.
+
+static uint64_t hash(uint64_t h, const char* text) {
+	for (const unsigned char* c = (const unsigned char*) text; c && *c; ++c) {
+		h = (h ^ *c) * 1099511628211ull;
+	}
+	return h;
+}
+
+static void cachePath(struct GglDev* d, uint64_t key, char* path, size_t size) {
+	snprintf(path, size, "%s/gl-program-%016llx.bin", d->cacheDirectory, (unsigned long long) key);
+}
+
+// Loads the program from the cache, linked as it was. Returns false if there's none or the driver won't
+// take it.
+static bool cacheLoad(struct GglDev* d, GLuint program, uint64_t key) {
+	char path[4200];
+	cachePath(d, key, path, sizeof path);
+	FILE* f = fopen(path, "rb");
+	if (!f) {
+		return false;
+	}
+	uint32_t format = 0;
+	long size = 0;
+	void* binary = NULL;
+	if (fread(&format, sizeof format, 1, f) == 1 && !fseek(f, 0, SEEK_END) && (size = ftell(f) - (long) sizeof format) > 0 &&
+	    !fseek(f, (long) sizeof format, SEEK_SET) && (binary = malloc((size_t) size)) && fread(binary, 1, (size_t) size, f) == (size_t) size) {
+		d->gl.ProgramBinary(program, format, binary, (GLsizei) size);
+	}
+	free(binary);
+	fclose(f);
+	GLint ok = 0;
+	d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
+	return ok;
+}
+
+static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
+	GLint size = 0;
+	d->gl.GetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &size);
+	void* binary = size > 0 ? malloc((size_t) size) : NULL;
+	GLenum format = 0;
+	GLsizei got = 0;
+	if (binary) {
+		d->gl.GetProgramBinary(program, size, &got, &format, binary);
+	}
+	char path[4200], temporary[4300];
+	cachePath(d, key, path, sizeof path);
+	snprintf(temporary, sizeof temporary, "%s.tmp", path);
+	FILE* f = got > 0 ? fopen(temporary, "wb") : NULL;
+	if (f) {
+		uint32_t const stored = format;
+		bool const written = fwrite(&stored, sizeof stored, 1, f) == 1 && fwrite(binary, 1, (size_t) got, f) == (size_t) got;
+		if (fclose(f) || !written || rename(temporary, path)) {
+			remove(temporary);
+		}
+	}
+	free(binary);
+}
+
+// Returns the program linked for these specialization constants, linking it the first time or loading it
+// from the cache, with its bindings set.
 static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
 	for (int i = 0; i < p->linkedCount; ++i) {
 		if (!memcmp(p->linked[i].specs, specs, (size_t) p->specs * sizeof *specs)) {
@@ -175,30 +240,52 @@ static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs)
 			newest = number;
 		}
 	}
+	char defines[GFX_SPECS_MAX * 64];
+	definesOf(p, specs, defines, sizeof defines);
+	uint64_t key = 14695981039346656037ull;
+	key = hash(key, (const char*) d->gl.GetString(GL_RENDERER));
+	key = hash(key, (const char*) d->gl.GetString(GL_VERSION));
+	key = hash(key, version);
+	key = hash(key, defines);
 	for (int i = 0; i < count; ++i) {
-		if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, specs))) {
-			for (int j = 0; j < i; ++j) {
-				d->gl.DeleteShader(shaders[j]);
-			}
-			return 0;
-		}
+		key = hash(key, sourceOf(d, p->glsl[i]));
 	}
 	GLuint const program = d->gl.CreateProgram();
-	for (int i = 0; i < count; ++i) {
-		d->gl.AttachShader(program, shaders[i]);
-	}
-	d->gl.LinkProgram(program);
-	for (int i = 0; i < count; ++i) {
-		d->gl.DeleteShader(shaders[i]);
-	}
-	GLint ok = 0;
-	d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
-	if (!ok) {
-		char log[1024] = "";
-		d->gl.GetProgramInfoLog(program, sizeof log, NULL, log);
-		gfxFail(&d->base, "%s didn't link: %s", p->name, log);
-		d->gl.DeleteProgram(program);
-		return 0;
+	bool const loaded = d->binaries && cacheLoad(d, program, key);
+	if (loaded) {
+		++d->programsLoaded;
+	} else {
+		for (int i = 0; i < count; ++i) {
+			if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, defines))) {
+				for (int j = 0; j < i; ++j) {
+					d->gl.DeleteShader(shaders[j]);
+				}
+				d->gl.DeleteProgram(program);
+				return 0;
+			}
+		}
+		for (int i = 0; i < count; ++i) {
+			d->gl.AttachShader(program, shaders[i]);
+		}
+		if (d->binaries) {
+			d->gl.ProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, 1);
+		}
+		d->gl.LinkProgram(program);
+		for (int i = 0; i < count; ++i) {
+			d->gl.DeleteShader(shaders[i]);
+		}
+		GLint ok = 0;
+		d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
+		if (!ok) {
+			char log[1024] = "";
+			d->gl.GetProgramInfoLog(program, sizeof log, NULL, log);
+			gfxFail(&d->base, "%s didn't link: %s", p->name, log);
+			d->gl.DeleteProgram(program);
+			return 0;
+		}
+		if (d->binaries) {
+			cacheSave(d, program, key);
+		}
 	}
 	struct GglLinked* more = realloc(p->linked, (size_t) (p->linkedCount + 1) * sizeof *more);
 	if (!more) {

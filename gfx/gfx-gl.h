@@ -25,6 +25,9 @@ struct GfxGlOptions {
 	void (*log)(void* user, const char* message);
 	void* user;
 	bool debug;
+	// The folder where linked programs are kept between runs, as the driver gives them back for this GPU
+	// and driver. NULL or "" for none.
+	const char* cacheDirectory;
 };
 
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize);
@@ -36,7 +39,18 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 GfxTexture* gfxGlScreen(GfxDevice* device, int width, int height);
 void gfxGlPresent(GfxDevice* device, unsigned framebuffer);
 
+// Wraps a texture from another context that shares the device's objects, such as a libretro core's
+// context that drew into it. It's width by height in format and is sampled as it is. gfx never deletes
+// it, and gfxDestroyTexture only lets go of it. Its rows are in the order the other context drew them,
+// so a GL core's bottom row comes first.
+GfxTexture* gfxGlWrap(GfxDevice* device, unsigned texture, int width, int height, enum GfxFormat format);
+// Makes the device's next commands wait on the GPU for a fence (a GLsync) that another sharing context
+// set after drawing what they use. The fence is deleted.
+void gfxGlWait(GfxDevice* device, void* fence);
+
 // Returns the context's version (3.1 is 31) and sets es for GLES rather than desktop GL.
 int gfxGlVersion(GfxDevice* device, bool* es);
 // The number of driver debug messages so far that were errors. Tests fail on any.
 int gfxGlErrors(GfxDevice* device);
+// The number of programs loaded from the cache folder instead of compiled, for tests and messages.
+int gfxGlProgramsLoaded(GfxDevice* device);

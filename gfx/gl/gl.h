@@ -64,6 +64,8 @@ enum {
 	GL_RED_INTEGER = 0x8D94, GL_RGBA_INTEGER = 0x8D99,
 	GL_RGBA8 = 0x8058, GL_RGB565 = 0x8D62, GL_R8 = 0x8229, GL_R16UI = 0x8234, GL_R32UI = 0x8236, GL_R32F = 0x822E, GL_RGBA16F = 0x881A,
 	GL_DEPTH_COMPONENT24 = 0x81A6, GL_DEPTH_COMPONENT32F = 0x8CAC, GL_DEPTH24_STENCIL8 = 0x88F0, GL_DEPTH32F_STENCIL8 = 0x8CAD,
+	GL_BLUE = 0x1905, GL_TEXTURE_SWIZZLE_R = 0x8E42, GL_TEXTURE_SWIZZLE_B = 0x8E44,
+	GL_PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257, GL_PROGRAM_BINARY_LENGTH = 0x8741, GL_NUM_PROGRAM_BINARY_FORMATS = 0x87FE,
 	GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE0 = 0x84C0, GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
 	GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_REPEAT = 0x2901,
 	GL_CLAMP_TO_EDGE = 0x812F, GL_MIRRORED_REPEAT = 0x8370, GL_TEXTURE_MAX_LEVEL = 0x813D,
@@ -180,10 +182,11 @@ enum {
 	X(void, Scissor, (GLint x, GLint y, GLsizei width, GLsizei height))                                                        \
 	X(GLsync, FenceSync, (GLenum condition, GLbitfield flags))                                                                 \
 	X(GLenum, ClientWaitSync, (GLsync sync, GLbitfield flags, GLuint64 timeout))                                               \
+	X(void, WaitSync, (GLsync sync, GLbitfield flags, GLuint64 timeout))                                                       \
 	X(void, DeleteSync, (GLsync sync))
 // The functions a context may lack: storage and compute (GLES 3.1, GL 4.3), texture storage (GL 4.2) and
 // framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
-// mapping (GL 4.4, EXT_buffer_storage) and KHR_debug.
+// mapping (GL 4.4, EXT_buffer_storage), KHR_debug and program binaries (GL 4.1, also in GLES 3.0).
 #define GGL_OPTIONAL(X)                                                                                                        \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
@@ -192,7 +195,10 @@ enum {
 	X(void, InvalidateFramebuffer, (GLenum target, GLsizei count, const GLenum* attachments))                                 \
 	X(void, DrawElementsBaseVertex, (GLenum mode, GLsizei count, GLenum type, const void* indices, GLint base))                \
 	X(void, BufferStorage, (GLenum target, GLsizeiptr size, const void* data, GLbitfield flags))                              \
-	X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* user))
+	X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* user))                                                   \
+	X(void, ProgramParameteri, (GLuint program, GLenum name, GLint value))                                                     \
+	X(void, GetProgramBinary, (GLuint program, GLsizei size, GLsizei* length, GLenum* format, void* binary))                  \
+	X(void, ProgramBinary, (GLuint program, GLenum format, const void* binary, GLsizei length))
 
 struct GglFunctions {
 #define GGL_POINTER(ret, name, params) ret(*name) params;
@@ -252,6 +258,10 @@ struct GglTex {
 	int width, height, samples;
 	enum GfxFormat format;
 	unsigned usage;
+	// wrapped: another context's texture (gfxGlWrap), never deleted here. swizzled: BGRA8 kept in the
+	// byte order it came in, with red and blue swapped as it's sampled. That's only for a texture that's
+	// only sampled, since nothing draws into it as RGBA.
+	bool wrapped, swizzled;
 	// A framebuffer with only this texture attached, for copies, clears and readbacks.
 	GLuint framebuffer;
 	struct GglTex *prev, *next;
@@ -288,7 +298,7 @@ struct GglReadback {
 	// count, and whether it's a buffer's bytes that are used as they are.
 	enum GfxFormat format;
 	int pixels;
-	bool fromBuffer, ready;
+	bool fromBuffer, ready, swizzled;
 	struct GglReadback *prev, *next;
 };
 
@@ -317,6 +327,10 @@ struct GglDev {
 	GLint uniformAlign, storageAlign;
 	int debugErrors;
 	size_t used;
+	// Where linked programs are kept (empty for nowhere), and how many were loaded from there.
+	char cacheDirectory[4096];
+	bool binaries;
+	int programsLoaded;
 
 	struct GglBuf* buffers;
 	struct GglTex* textures;
