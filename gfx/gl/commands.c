@@ -1,0 +1,768 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+
+// Programs, passes, the fixed state, draws and dispatches on GL.
+//
+// A program is linked once for each set of specialization constants it's used with. The constants are
+// #defined after the GLSL's #version line, where SPIRV-Cross reads them as SPIRV_CROSS_CONSTANT_ID_n.
+// When it's linked, its samplers and uniform blocks are bound by the names armulators-spirv gave them.
+// Binding N's texture goes to unit N and its uniform block to binding point N. The push constants are a
+// uniform block, written to the stream when a draw needs them, and go to GGL_PUSH_BINDING.
+
+#include "gl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// ---- Programs
+
+static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs);
+
+static void parseLayout(struct GglProg* p, const char* layout) {
+	for (const char* c = layout; c && *c;) {
+		if (*c == 'p') {
+			p->push = true;
+		} else if (*c == 'c') {
+			char* end;
+			long const id = strtol(c + 1, &end, 10);
+			if (id >= 0 && id < GFX_SPECS_MAX && *end) {
+				p->specTypes[id] = *end;
+			}
+		}
+		const char* next = strchr(c, ';');
+		c = next ? next + 1 : NULL;
+	}
+}
+
+GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info) {
+	struct GglDev* d = GGL(device);
+	struct GglProg* p = calloc(1, sizeof *p);
+	if (!p) {
+		gfxFail(device, "out of memory");
+		return NULL;
+	}
+	p->compute = info->compute.words != NULL;
+	p->glsl[0] = p->compute ? info->compute.glsl : info->vertex.glsl;
+	p->glsl[1] = p->compute ? NULL : info->fragment.glsl;
+	snprintf(p->name, sizeof p->name, "%s", info->name ? info->name : "a program");
+	for (int i = 0; i < (p->compute ? 1 : 2); ++i) {
+		const struct ArmulatorsGlsl* g = p->glsl[i];
+		if (!g || !g->es || !g->desktop) {
+			gfxFail(device, "%s has no GLSL for GL (%s)", p->name, g && g->layout ? g->layout : "its code isn't GFX_CODE's");
+			free(p);
+			return NULL;
+		}
+		parseLayout(p, g->layout);
+	}
+	if (p->compute && !d->compute) {
+		gfxFail(device, "%s is a compute program, which needs GLES 3.1 or GL 4.3", p->name);
+		free(p);
+		return NULL;
+	}
+	memcpy(p->bindings, info->bindings, sizeof p->bindings);
+	p->constantBytes = info->constantBytes, p->specs = info->specs;
+	GGL_LINK(d->programs, p);
+	// Link it once now, so a program the context can't take fails here and not at its first draw.
+	static const uint32_t none[GFX_SPECS_MAX];
+	if (!linked(d, p, none)) {
+		gglProgramFree(d, p);
+		return NULL;
+	}
+	return (GfxProgram*) p;
+}
+
+void gglProgramFree(struct GglDev* d, struct GglProg* p) {
+	for (int i = 0; i < p->linkedCount; ++i) {
+		if (d->usedProgram == p->linked[i].name) {
+			d->gl.UseProgram(0);
+			d->usedProgram = 0;
+		}
+		d->gl.DeleteProgram(p->linked[i].name);
+	}
+	if (d->program == p) {
+		d->program = NULL;
+	}
+	free(p->linked);
+	GGL_UNLINK(d->programs, p);
+	free(p);
+}
+
+void gglDestroyProgram(GfxDevice* device, GfxProgram* program) {
+	if (program) {
+		gglProgramFree(GGL(device), (struct GglProg*) program);
+	}
+}
+
+// Returns a stage's source for the context.
+static const char* sourceOf(struct GglDev* d, const struct ArmulatorsGlsl* g) {
+	return d->es ? g->es : g->desktop;
+}
+
+// Compiles one of the program's shaders for the context. version is the #version line every stage of
+// the program shares (GLSL ES only links stages of one version, so each gets the newest), and the
+// specialization constants are #defined.
+static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArmulatorsGlsl* g, const char* version, const uint32_t* specs) {
+	const char* source = sourceOf(d, g);
+	const char* body = strchr(source, '\n');
+	body = body ? body + 1 : source;
+	char defines[GFX_SPECS_MAX * 64] = "";
+	size_t at = 0;
+	for (int i = 0; i < p->specs; ++i) {
+		char value[48];
+		switch (p->specTypes[i]) {
+		case 'b':
+			snprintf(value, sizeof value, "%s", specs[i] ? "true" : "false");
+			break;
+		case 'i':
+			snprintf(value, sizeof value, "%d", (int32_t) specs[i]);
+			break;
+		case 'f': {
+			float f;
+			memcpy(&f, &specs[i], 4);
+			snprintf(value, sizeof value, "%.9g", (double) f);
+			if (!strpbrk(value, ".eEn")) {
+				strcat(value, ".0");
+			}
+			break;
+		}
+		default:
+			snprintf(value, sizeof value, "%uu", specs[i]);
+			break;
+		}
+		at += (size_t) snprintf(defines + at, sizeof defines - at, "#define SPIRV_CROSS_CONSTANT_ID_%d %s\n", i, value);
+	}
+	const GLchar* parts[3] = { version, defines, body };
+	GLint const lengths[3] = { -1, (GLint) at, -1 };
+	GLuint const shader = d->gl.CreateShader(kind);
+	d->gl.ShaderSource(shader, 3, parts, lengths);
+	d->gl.CompileShader(shader);
+	GLint ok = 0;
+	d->gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+	if (!ok) {
+		char log[1024] = "";
+		d->gl.GetShaderInfoLog(shader, sizeof log, NULL, log);
+		gfxFail(&d->base, "%s's %s shader didn't compile: %s", p->name, kind == GL_VERTEX_SHADER ? "vertex" : kind == GL_FRAGMENT_SHADER ? "fragment" : "compute", log);
+		d->gl.DeleteShader(shader);
+		return 0;
+	}
+	return shader;
+}
+
+// Returns the program linked for these specialization constants, linking it the first time, with its
+// bindings set.
+static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
+	for (int i = 0; i < p->linkedCount; ++i) {
+		if (!memcmp(p->linked[i].specs, specs, (size_t) p->specs * sizeof *specs)) {
+			return p->linked[i].name;
+		}
+	}
+	static const GLenum kinds[2][2] = { { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER }, { GL_COMPUTE_SHADER, 0 } };
+	GLuint shaders[2] = { 0, 0 };
+	int const count = p->compute ? 1 : 2;
+	// Take the newest of the stages' #version lines (such as "#version 310 es"), each source's first line.
+	char version[32] = "";
+	int newest = -1;
+	for (int i = 0; i < count; ++i) {
+		const char* source = sourceOf(d, p->glsl[i]);
+		int number = 0;
+		if (sscanf(source, "#version %d", &number) == 1 && number > newest) {
+			const char* end = strchr(source, '\n');
+			size_t const length = end ? (size_t) (end - source) + 1 : strlen(source);
+			snprintf(version, sizeof version, "%.*s", (int) (length < sizeof version - 1 ? length : sizeof version - 1), source);
+			newest = number;
+		}
+	}
+	for (int i = 0; i < count; ++i) {
+		if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, specs))) {
+			for (int j = 0; j < i; ++j) {
+				d->gl.DeleteShader(shaders[j]);
+			}
+			return 0;
+		}
+	}
+	GLuint const program = d->gl.CreateProgram();
+	for (int i = 0; i < count; ++i) {
+		d->gl.AttachShader(program, shaders[i]);
+	}
+	d->gl.LinkProgram(program);
+	for (int i = 0; i < count; ++i) {
+		d->gl.DeleteShader(shaders[i]);
+	}
+	GLint ok = 0;
+	d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[1024] = "";
+		d->gl.GetProgramInfoLog(program, sizeof log, NULL, log);
+		gfxFail(&d->base, "%s didn't link: %s", p->name, log);
+		d->gl.DeleteProgram(program);
+		return 0;
+	}
+	struct GglLinked* more = realloc(p->linked, (size_t) (p->linkedCount + 1) * sizeof *more);
+	if (!more) {
+		d->gl.DeleteProgram(program);
+		gfxFail(&d->base, "out of memory");
+		return 0;
+	}
+	p->linked = more;
+	struct GglLinked* l = &p->linked[p->linkedCount++];
+	memset(l, 0, sizeof *l);
+	memcpy(l->specs, specs, (size_t) p->specs * sizeof *specs);
+	l->name = program;
+	d->gl.UseProgram(program);
+	d->usedProgram = program;
+	for (int b = 0; b < GFX_BINDINGS_MAX; ++b) {
+		char name[16];
+		if (p->bindings[b] == GFX_BIND_TEXTURE) {
+			snprintf(name, sizeof name, "gfx_t%d", b);
+			GLint const location = d->gl.GetUniformLocation(program, name);
+			if (location >= 0) {
+				d->gl.Uniform1i(location, b);
+			}
+		} else if (p->bindings[b] == GFX_BIND_UNIFORM) {
+			snprintf(name, sizeof name, "gfx_u%d", b);
+			GLuint const block = d->gl.GetUniformBlockIndex(program, name);
+			if (block != GL_INVALID_INDEX) {
+				d->gl.UniformBlockBinding(program, block, (GLuint) b);
+			}
+		}
+	}
+	if (p->push) {
+		GLuint const block = d->gl.GetUniformBlockIndex(program, "gfx_push");
+		if (block != GL_INVALID_INDEX) {
+			d->gl.UniformBlockBinding(program, block, GGL_PUSH_BINDING);
+		}
+	}
+	return program;
+}
+
+void gglPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout) {
+	(void) layout;
+	static const struct GfxState none;
+	linked(GGL(device), (struct GglProg*) program, (state ? state : &none)->specs);
+}
+
+// ---- Passes
+
+void gglPassRestore(struct GglDev* d) {
+	d->gl.BindFramebuffer(GL_FRAMEBUFFER, d->passOpen ? d->passFramebuffer : 0);
+}
+
+void gglFramebuffersForget(struct GglDev* d, struct GglTex* t) {
+	for (int i = 0; i < GGL_FRAMEBUFFERS; ++i) {
+		struct GglFramebuffer* f = &d->framebuffers[i];
+		bool uses = f->depth == t;
+		for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+			uses |= f->colors[c] == t;
+		}
+		if (f->name && uses) {
+			if (d->passOpen && d->passFramebuffer == f->name) {
+				d->passOpen = false;
+			}
+			d->gl.DeleteFramebuffers(1, &f->name);
+			memset(f, 0, sizeof *f);
+		}
+	}
+}
+
+void gglFramebuffersFree(struct GglDev* d) {
+	for (int i = 0; i < GGL_FRAMEBUFFERS; ++i) {
+		if (d->framebuffers[i].name) {
+			d->gl.DeleteFramebuffers(1, &d->framebuffers[i].name);
+		}
+	}
+	memset(d->framebuffers, 0, sizeof d->framebuffers);
+}
+
+static void attach(struct GglDev* d, GLenum attachment, struct GglTex* t) {
+	if (t->renderbuffer) {
+		d->gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, attachment, GL_RENDERBUFFER, t->renderbuffer);
+	} else {
+		d->gl.FramebufferTexture2D(GL_FRAMEBUFFER, attachment, GL_TEXTURE_2D, t->name, 0);
+	}
+}
+
+// Returns the pass's framebuffer, bound. New ones are kept, replacing the one used longest ago.
+static GLuint framebuffer(struct GglDev* d, const struct GfxPass* pass) {
+	struct GglFramebuffer key = { 0 };
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		key.colors[c] = GGL_TEX(pass->colors[c].texture);
+	}
+	key.depth = GGL_TEX(pass->depth.texture);
+	int oldest = 0;
+	for (int i = 0; i < GGL_FRAMEBUFFERS; ++i) {
+		struct GglFramebuffer* f = &d->framebuffers[i];
+		if (f->name && f->depth == key.depth && !memcmp(f->colors, key.colors, sizeof key.colors)) {
+			f->used = ++d->framebufferUse;
+			d->gl.BindFramebuffer(GL_FRAMEBUFFER, f->name);
+			return f->name;
+		}
+		if (f->used < d->framebuffers[oldest].used) {
+			oldest = i;
+		}
+	}
+	struct GglFramebuffer* f = &d->framebuffers[oldest];
+	if (f->name) {
+		d->gl.DeleteFramebuffers(1, &f->name);
+	}
+	*f = key;
+	f->used = ++d->framebufferUse;
+	d->gl.GenFramebuffers(1, &f->name);
+	d->gl.BindFramebuffer(GL_FRAMEBUFFER, f->name);
+	GLenum buffers[GFX_TARGETS_MAX];
+	int count = 0;
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		buffers[c] = key.colors[c] ? GL_COLOR_ATTACHMENT0 + (GLenum) c : GL_NONE;
+		if (key.colors[c]) {
+			attach(d, GL_COLOR_ATTACHMENT0 + (GLenum) c, key.colors[c]);
+			count = c + 1;
+		}
+	}
+	if (key.depth) {
+		attach(d, key.depth->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, key.depth);
+	}
+	d->gl.DrawBuffers(count, buffers);
+	if (d->gl.CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+		gfxFail(&d->base, "a pass's targets GL can't draw into together");
+		d->gl.DeleteFramebuffers(1, &f->name);
+		memset(f, 0, sizeof *f);
+		d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+		return 0;
+	}
+	return f->name;
+}
+
+static void viewportAndScissor(struct GglDev* d) {
+	d->gl.Viewport(d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3]);
+	d->gl.Scissor(d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
+}
+
+void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
+	struct GglDev* d = GGL(device);
+	if (d->passOpen) {
+		gglEndPass(device);
+	}
+	struct GglTex* first = GGL_TEX(pass->colors[0].texture ? pass->colors[0].texture : pass->depth.texture);
+	if (!first) {
+		gfxFail(device, "a pass with no targets");
+		return;
+	}
+	GLuint const name = framebuffer(d, pass);
+	if (!name) {
+		return;
+	}
+	d->passOpen = true, d->passFramebuffer = name, d->pass = *pass;
+	d->passWidth = first->width, d->passHeight = first->height;
+	// Targets that aren't loaded are discarded first, so a tiler needn't load them, and then cleared.
+	GLenum discard[GFX_TARGETS_MAX + 1];
+	int discards = 0;
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		if (pass->colors[c].texture && pass->colors[c].load != GFX_LOAD) {
+			discard[discards++] = GL_COLOR_ATTACHMENT0 + (GLenum) c;
+		}
+	}
+	if (pass->depth.texture && pass->depth.load != GFX_LOAD) {
+		discard[discards++] = GGL_TEX(pass->depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+	}
+	if (discards && d->gl.InvalidateFramebuffer) {
+		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
+	}
+	d->gl.Disable(GL_SCISSOR_TEST);
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		if (pass->colors[c].texture && pass->colors[c].load == GFX_CLEAR) {
+			d->gl.ColorMask(1, 1, 1, 1);
+			if (gglFormat(GGL_TEX(pass->colors[c].texture)->format).integer) {
+				const float* v = pass->colors[c].clear;
+				GLuint const u[4] = { (GLuint) v[0], (GLuint) v[1], (GLuint) v[2], (GLuint) v[3] };
+				d->gl.ClearBufferuiv(GL_COLOR, c, u);
+			} else {
+				d->gl.ClearBufferfv(GL_COLOR, c, pass->colors[c].clear);
+			}
+		}
+	}
+	if (pass->depth.texture && pass->depth.load == GFX_CLEAR) {
+		d->gl.DepthMask(1);
+		if (GGL_TEX(pass->depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL) {
+			d->gl.StencilMask(0xFF);
+			d->gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, pass->depth.clear[0], (GLint) pass->depth.clear[1]);
+		} else {
+			d->gl.ClearBufferfv(GL_DEPTH, 0, pass->depth.clear);
+		}
+	}
+	d->gl.Enable(GL_SCISSOR_TEST);
+	d->appliedValid = false;
+	d->viewport[0] = d->viewport[1] = d->scissor[0] = d->scissor[1] = 0;
+	d->viewport[2] = d->scissor[2] = d->passWidth;
+	d->viewport[3] = d->scissor[3] = d->passHeight;
+	viewportAndScissor(d);
+}
+
+void gglEndPass(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	if (!d->passOpen) {
+		return;
+	}
+	GLenum discard[GFX_TARGETS_MAX + 1];
+	int discards = 0;
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		if (d->pass.colors[c].texture && d->pass.colors[c].discard) {
+			discard[discards++] = GL_COLOR_ATTACHMENT0 + (GLenum) c;
+		}
+	}
+	if (d->pass.depth.texture && d->pass.depth.discard) {
+		discard[discards++] = GGL_TEX(d->pass.depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+	}
+	if (discards && d->gl.InvalidateFramebuffer) {
+		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
+	}
+	d->passOpen = false;
+	d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void gglViewport(GfxDevice* device, float x, float y, float width, float height) {
+	struct GglDev* d = GGL(device);
+	d->viewport[0] = (GLint) (x + 0.5f), d->viewport[1] = (GLint) (y + 0.5f);
+	d->viewport[2] = (GLint) (width + 0.5f), d->viewport[3] = (GLint) (height + 0.5f);
+	d->gl.Viewport(d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3]);
+}
+
+void gglScissor(GfxDevice* device, int x, int y, int width, int height) {
+	struct GglDev* d = GGL(device);
+	d->scissor[0] = x, d->scissor[1] = y, d->scissor[2] = width, d->scissor[3] = height;
+	d->gl.Scissor(x, y, width, height);
+}
+
+void gglBlendColor(GfxDevice* device, const float color[4]) {
+	struct GglDev* d = GGL(device);
+	memcpy(d->blendColor, color, sizeof d->blendColor);
+	d->gl.BlendColor(color[0], color[1], color[2], color[3]);
+}
+
+void gglStencilReference(GfxDevice* device, int reference) {
+	struct GglDev* d = GGL(device);
+	d->stencilReference = reference;
+	d->appliedValid = false;
+}
+
+void gglDepthBias(GfxDevice* device, float constant, float slope) {
+	struct GglDev* d = GGL(device);
+	d->depthBias[0] = constant, d->depthBias[1] = slope;
+	d->gl.PolygonOffset(slope, constant);
+}
+
+void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int height, const float value[4]) {
+	struct GglDev* d = GGL(device);
+	if (!d->passOpen) {
+		gfxFail(device, "a clear outside a pass");
+		return;
+	}
+	d->gl.Scissor(x, y, width, height);
+	if (target < 0) {
+		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
+		d->gl.DepthMask(1);
+		if (t && t->format == GFX_FORMAT_DEPTH_STENCIL) {
+			d->gl.StencilMask(0xFF);
+			d->gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, value[0], (GLint) value[1]);
+		} else if (t) {
+			d->gl.ClearBufferfv(GL_DEPTH, 0, value);
+		}
+	} else if (target < GFX_TARGETS_MAX && d->pass.colors[target].texture) {
+		d->gl.ColorMask(1, 1, 1, 1);
+		if (gglFormat(GGL_TEX(d->pass.colors[target].texture)->format).integer) {
+			GLuint const u[4] = { (GLuint) value[0], (GLuint) value[1], (GLuint) value[2], (GLuint) value[3] };
+			d->gl.ClearBufferuiv(GL_COLOR, target, u);
+		} else {
+			d->gl.ClearBufferfv(GL_COLOR, target, value);
+		}
+	}
+	d->gl.Scissor(d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
+	d->appliedValid = false;
+}
+
+// ---- What draws and dispatches use
+
+void gglUse(GfxDevice* device, GfxProgram* program, const struct GfxState* state) {
+	struct GglDev* d = GGL(device);
+	d->program = (struct GglProg*) program;
+	d->state = *state;
+}
+
+void gglConstants(GfxDevice* device, const void* data, int size) {
+	struct GglDev* d = GGL(device);
+	if (size < 0 || size > GFX_CONSTANTS_MAX) {
+		gfxFail(device, "%d bytes of push constants, more than %d", size, GFX_CONSTANTS_MAX);
+		return;
+	}
+	memcpy(d->constants, data, (size_t) size);
+	d->pushSent = false;
+}
+
+void gglBindBuffer(GfxDevice* device, int binding, GfxRef ref, size_t size) {
+	struct GglDev* d = GGL(device);
+	d->slots[binding].ref = ref, d->slots[binding].size = size;
+}
+
+void gglBindTexture(GfxDevice* device, int binding, GfxTexture* texture, struct GfxSampler sampler) {
+	struct GglDev* d = GGL(device);
+	d->slots[binding].texture = GGL_TEX(texture), d->slots[binding].sampler = sampler;
+}
+
+void gglBindStorageTexture(GfxDevice* device, int binding, GfxTexture* texture) {
+	GGL(device)->slots[binding].texture = GGL_TEX(texture);
+}
+
+void gglBindVertices(GfxDevice* device, GfxRef ref) {
+	GGL(device)->vertices = ref;
+}
+
+void gglBindIndices(GfxDevice* device, GfxRef ref, bool wide) {
+	struct GglDev* d = GGL(device);
+	d->indices = ref, d->wideIndices = wide;
+}
+
+static const GLenum blendFactors[] = {
+	GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+	GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA,
+	GL_SRC_ALPHA_SATURATE,
+};
+static const GLenum blendOps[] = { GL_FUNC_ADD, GL_FUNC_SUBTRACT, GL_FUNC_REVERSE_SUBTRACT, GL_MIN, GL_MAX };
+static const GLenum stencilOps[] = { GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR, GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP };
+static const GLenum topologies[] = { GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN, GL_LINES, GL_LINE_STRIP, GL_POINTS };
+
+// Sets the fixed state from the state and the pass. Depth and stencil are only on when the pass has
+// targets for them.
+static void applyState(struct GglDev* d) {
+	struct GfxState const* s = &d->state;
+	struct GglTex* depthTarget = GGL_TEX(d->pass.depth.texture);
+	bool const depth = depthTarget && s->depthTest;
+	bool const stencil = depthTarget && depthTarget->format == GFX_FORMAT_DEPTH_STENCIL && s->stencil;
+	if (s->cull == GFX_CULL_NONE) {
+		d->gl.Disable(GL_CULL_FACE);
+	} else {
+		d->gl.Enable(GL_CULL_FACE);
+		d->gl.CullFace(s->cull == GFX_CULL_FRONT ? GL_FRONT : GL_BACK);
+	}
+	d->gl.FrontFace(s->clockwise ? GL_CW : GL_CCW);
+	if (depth) {
+		d->gl.Enable(GL_DEPTH_TEST);
+		d->gl.DepthFunc(GL_NEVER + s->depthCompare);
+	} else {
+		d->gl.Disable(GL_DEPTH_TEST);
+	}
+	d->gl.DepthMask(depth && s->depthWrite);
+	if (s->depthBias) {
+		d->gl.Enable(GL_POLYGON_OFFSET_FILL);
+	} else {
+		d->gl.Disable(GL_POLYGON_OFFSET_FILL);
+	}
+	if (s->blend) {
+		d->gl.Enable(GL_BLEND);
+		d->gl.BlendFuncSeparate(blendFactors[s->colorSrc], blendFactors[s->colorDst], blendFactors[s->alphaSrc], blendFactors[s->alphaDst]);
+		d->gl.BlendEquationSeparate(blendOps[s->colorOp], blendOps[s->alphaOp]);
+	} else {
+		d->gl.Disable(GL_BLEND);
+	}
+	d->gl.ColorMask(!(s->noWrite & GFX_NO_RED), !(s->noWrite & GFX_NO_GREEN), !(s->noWrite & GFX_NO_BLUE), !(s->noWrite & GFX_NO_ALPHA));
+	if (stencil) {
+		d->gl.Enable(GL_STENCIL_TEST);
+		d->gl.StencilFunc(GL_NEVER + s->stencilCompare, d->stencilReference, s->stencilRead);
+		d->gl.StencilOp(stencilOps[s->stencilFail], stencilOps[s->stencilDepthFail], stencilOps[s->stencilPass]);
+		d->gl.StencilMask(s->stencilWrite);
+	} else {
+		d->gl.Disable(GL_STENCIL_TEST);
+	}
+}
+
+// Sets up the vertex buffer's attributes, starting first vertices in (for a base vertex GL can't take).
+static void attributes(struct GglDev* d, int first) {
+	struct GfxState const* s = &d->state;
+	unsigned enabled = 0;
+	struct GglBuf* b = GGL_BUF(d->vertices.buffer);
+	if (b) {
+		gglSendShared(d, b);
+		d->gl.BindBuffer(GL_ARRAY_BUFFER, b->name);
+	}
+	for (int i = 0; b && i < GFX_ATTRIBUTES_MAX; ++i) {
+		struct GfxVertexAttribute const a = s->attributes[i];
+		if (a.format == GFX_ATTRIBUTE_NONE) {
+			continue;
+		}
+		static const struct {
+			GLint size;
+			GLenum type;
+			bool integer, normalized;
+		} formats[] = {
+			[GFX_FLOAT] = { 1, GL_FLOAT, false, false },          [GFX_FLOAT2] = { 2, GL_FLOAT, false, false },
+			[GFX_FLOAT3] = { 3, GL_FLOAT, false, false },         [GFX_FLOAT4] = { 4, GL_FLOAT, false, false },
+			[GFX_UBYTE4] = { 4, GL_UNSIGNED_BYTE, false, true },  [GFX_UBYTE4_UINT] = { 4, GL_UNSIGNED_BYTE, true, false },
+			[GFX_SHORT2] = { 2, GL_SHORT, true, false },          [GFX_USHORT2] = { 2, GL_UNSIGNED_SHORT, true, false },
+			[GFX_INT] = { 1, GL_INT, true, false },               [GFX_INT2] = { 2, GL_INT, true, false },
+			[GFX_INT4] = { 4, GL_INT, true, false },              [GFX_UINT] = { 1, GL_UNSIGNED_INT, true, false },
+			[GFX_UINT2] = { 2, GL_UNSIGNED_INT, true, false },    [GFX_UINT4] = { 4, GL_UNSIGNED_INT, true, false },
+		};
+		if (a.format > GFX_UINT4) {
+			continue;
+		}
+		const void* at = (const void*) (d->vertices.offset + a.offset + (size_t) first * s->stride);
+		if (formats[a.format].integer) {
+			d->gl.VertexAttribIPointer(a.location, formats[a.format].size, formats[a.format].type, s->stride, at);
+		} else {
+			d->gl.VertexAttribPointer(a.location, formats[a.format].size, formats[a.format].type, formats[a.format].normalized, s->stride, at);
+		}
+		if (!(d->enabledAttributes & 1u << a.location)) {
+			d->gl.EnableVertexAttribArray(a.location);
+		}
+		enabled |= 1u << a.location;
+	}
+	for (unsigned l = 0; l < 16; ++l) {
+		if ((d->enabledAttributes & ~enabled) & 1u << l) {
+			d->gl.DisableVertexAttribArray(l);
+		}
+	}
+	d->enabledAttributes = enabled;
+}
+
+// Gets ready for a draw or dispatch. Uses the program for the state's constants, sends the streams, and
+// binds the textures, buffers and push constants. For a draw it also sets the fixed state.
+static bool ready(struct GglDev* d, bool compute) {
+	struct GglProg* p = d->program;
+	if (!p || p->compute != compute) {
+		gfxFail(&d->base, compute ? "a dispatch with no compute program" : "a draw with no vertex and fragment program");
+		return false;
+	}
+	if (!compute && !d->passOpen) {
+		gfxFail(&d->base, "a draw outside a pass");
+		return false;
+	}
+	GLuint const program = linked(d, p, d->state.specs);
+	if (!program) {
+		return false;
+	}
+	if (program != d->usedProgram) {
+		d->gl.UseProgram(program);
+		d->usedProgram = program;
+	}
+	if (p->push && !d->pushSent) {
+		void* at = gglStream(&d->base, GFX_CONSTANTS_MAX, (size_t) d->uniformAlign, &d->pushRef);
+		if (!at) {
+			return false;
+		}
+		memcpy(at, d->constants, GFX_CONSTANTS_MAX);
+		d->pushSent = true;
+	}
+	gglSync(d);
+	if (p->push) {
+		d->gl.BindBufferRange(GL_UNIFORM_BUFFER, GGL_PUSH_BINDING, GGL_BUF(d->pushRef.buffer)->name, (GLintptr) d->pushRef.offset, GFX_CONSTANTS_MAX);
+	}
+	for (int b = 0; b < GFX_BINDINGS_MAX; ++b) {
+		struct GglTex* t = d->slots[b].texture;
+		struct GglBuf* buffer = GGL_BUF(d->slots[b].ref.buffer);
+		switch (p->bindings[b]) {
+		case GFX_BIND_TEXTURE:
+			if (!t) {
+				gfxFail(&d->base, "%s's binding %d has no texture", p->name, b);
+				return false;
+			}
+			d->gl.ActiveTexture(GL_TEXTURE0 + (GLenum) b);
+			d->gl.BindTexture(GL_TEXTURE_2D, t->name);
+			{
+				// An integer texture is never filtered, because GL won't sample one that is.
+				struct GfxSampler const s = d->slots[b].sampler;
+				int const filter = gglFormat(t->format).integer ? GFX_NEAREST : s.filter == GFX_LINEAR;
+				d->gl.BindSampler((GLuint) b, d->samplers[filter][s.wrapU < 3 ? s.wrapU : 0][s.wrapV < 3 ? s.wrapV : 0]);
+			}
+			break;
+		case GFX_BIND_UNIFORM:
+		case GFX_BIND_STORAGE:
+			if (!buffer) {
+				gfxFail(&d->base, "%s's binding %d has no buffer", p->name, b);
+				return false;
+			}
+			gglSendShared(d, buffer);
+			d->gl.BindBufferRange(p->bindings[b] == GFX_BIND_UNIFORM ? GL_UNIFORM_BUFFER : GL_SHADER_STORAGE_BUFFER, (GLuint) b, buffer->name,
+			                      (GLintptr) d->slots[b].ref.offset, (GLsizeiptr) d->slots[b].size);
+			break;
+		case GFX_BIND_STORAGE_TEXTURE:
+			if (!t || !d->gl.BindImageTexture) {
+				gfxFail(&d->base, "%s's binding %d has no storage texture", p->name, b);
+				return false;
+			}
+			d->gl.BindImageTexture((GLuint) b, t->name, 0, 0, 0, GL_READ_WRITE, gglFormat(t->format).internal);
+			break;
+		default:
+			break;
+		}
+	}
+	if (!compute && (!d->appliedValid || memcmp(&d->applied, &d->state, sizeof d->state))) {
+		applyState(d);
+		d->applied = d->state;
+		d->appliedValid = true;
+	}
+	return true;
+}
+
+// Makes storage a program wrote visible to what comes after it, like gfx's full barriers between kinds
+// of work on Vulkan.
+static void afterStores(struct GglDev* d) {
+	struct GglProg* p = d->program;
+	for (int b = 0; d->gl.MemoryBarrier && b < GFX_BINDINGS_MAX; ++b) {
+		if (p->bindings[b] == GFX_BIND_STORAGE || p->bindings[b] == GFX_BIND_STORAGE_TEXTURE) {
+			d->gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
+			return;
+		}
+	}
+}
+
+void gglDraw(GfxDevice* device, int vertices, int first) {
+	struct GglDev* d = GGL(device);
+	if (!ready(d, false)) {
+		return;
+	}
+	attributes(d, 0);
+	d->gl.DrawArrays(topologies[d->state.topology < 6 ? d->state.topology : 0], first, vertices);
+	afterStores(d);
+}
+
+void gglDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset) {
+	struct GglDev* d = GGL(device);
+	struct GglBuf* b = GGL_BUF(d->indices.buffer);
+	if (!b) {
+		gfxFail(device, "an indexed draw with no indices");
+		return;
+	}
+	if (!ready(d, false)) {
+		return;
+	}
+	bool const base = vertexOffset && d->baseVertex;
+	if (vertexOffset < 0 && !base) {
+		gfxFail(device, "a draw from %d vertices back, which GL %d.%d can't", -vertexOffset, d->version / 10, d->version % 10);
+		return;
+	}
+	attributes(d, base ? 0 : vertexOffset);
+	gglSendShared(d, b);
+	d->gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, b->name);
+	size_t const size = d->wideIndices ? 4 : 2;
+	const void* at = (const void*) (d->indices.offset + (size_t) first * size);
+	GLenum const mode = topologies[d->state.topology < 6 ? d->state.topology : 0], type = d->wideIndices ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+	if (base) {
+		d->gl.DrawElementsBaseVertex(mode, indices, type, at, vertexOffset);
+	} else {
+		d->gl.DrawElements(mode, indices, type, at);
+	}
+	afterStores(d);
+}
+
+void gglDispatch(GfxDevice* device, int x, int y, int z) {
+	struct GglDev* d = GGL(device);
+	if (!d->compute) {
+		gfxFail(device, "a dispatch, which needs GLES 3.1 or GL 4.3");
+		return;
+	}
+	if (!ready(d, true)) {
+		return;
+	}
+	d->gl.DispatchCompute((GLuint) x, (GLuint) y, (GLuint) z);
+	d->gl.MemoryBarrier(GL_ALL_BARRIER_BITS);
+}

@@ -1,0 +1,241 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+
+// The GL device on the caller's context: its GL functions, its capabilities, the window's texture and
+// the table of gfx calls.
+
+#include "gl.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static const struct GfxBackend backend;
+
+bool gglHas(struct GglDev* d, const char* extension) {
+	GLint count = 0;
+	d->gl.GetIntegerv(GL_NUM_EXTENSIONS, &count);
+	for (GLint i = 0; i < count; ++i) {
+		const char* name = (const char*) d->gl.GetStringi(GL_EXTENSIONS, (GLuint) i);
+		if (name && !strcmp(name, extension)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Handles the driver's KHR_debug messages. Errors are counted, and tests fail on any. Notifications are
+// left out.
+static void message(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* text, const void* user) {
+	(void) source, (void) id, (void) length;
+	struct GglDev* d = (struct GglDev*) user;
+	if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
+		return;
+	}
+	if (type == GL_DEBUG_TYPE_ERROR) {
+		++d->debugErrors;
+	}
+	gfxLog(&d->base, "GL %s: %s", type == GL_DEBUG_TYPE_ERROR ? "error" : "message", text);
+}
+
+GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize) {
+	if (!options || !options->getProcAddress) {
+		snprintf(error, errorSize, "no getProcAddress for the GL context");
+		return NULL;
+	}
+	struct GglDev* d = calloc(1, sizeof *d);
+	if (!d) {
+		snprintf(error, errorSize, "out of memory");
+		return NULL;
+	}
+	d->options = *options;
+	d->base.backend = &backend;
+	d->base.log = options->log, d->base.user = options->user;
+	// Load GL's functions. The core ones must all be there, and the others are loaded where the context has
+	// them. On GLES the KHR_debug callback's name ends in KHR.
+	bool found = true;
+#define GGL_LOAD(ret, name, params)                                                       \
+	d->gl.name = (ret(*) params) options->getProcAddress("gl" #name);                    \
+	if (!d->gl.name) {                                                                    \
+		snprintf(error, errorSize, "the GL context has no gl" #name);                    \
+		found = false;                                                                    \
+	}
+#define GGL_LOAD_OPTIONAL(ret, name, params) d->gl.name = (ret(*) params) options->getProcAddress("gl" #name);
+	GGL_FUNCTIONS(GGL_LOAD)
+	GGL_OPTIONAL(GGL_LOAD_OPTIONAL)
+#undef GGL_LOAD
+#undef GGL_LOAD_OPTIONAL
+	if (!found) {
+		free(d);
+		return NULL;
+	}
+	const char* version = (const char*) d->gl.GetString(GL_VERSION);
+	const char* renderer = (const char*) d->gl.GetString(GL_RENDERER);
+	d->es = version && strstr(version, "OpenGL ES");
+	GLint major = 0, minor = 0;
+	d->gl.GetIntegerv(GL_MAJOR_VERSION, &major);
+	d->gl.GetIntegerv(GL_MINOR_VERSION, &minor);
+	d->version = major * 10 + minor;
+	if (d->version < (d->es ? 30 : 33)) {
+		snprintf(error, errorSize, "GL %s is older than GLES 3.0 and GL 3.3", version ? version : "?");
+		free(d);
+		return NULL;
+	}
+	if (d->es && !d->gl.DebugMessageCallback) {
+		d->gl.DebugMessageCallback = (void (*)(GLDEBUGPROC, const void*)) options->getProcAddress("glDebugMessageCallbackKHR");
+	}
+	d->compute = d->version >= (d->es ? 31 : 43) && d->gl.DispatchCompute && d->gl.MemoryBarrier && d->gl.BindImageTexture;
+	d->baseVertex = d->version >= (d->es ? 32 : 32) && d->gl.DrawElementsBaseVertex;
+	d->bufferStorage = d->gl.BufferStorage && (d->es ? gglHas(d, "GL_EXT_buffer_storage") : d->version >= 44 || gglHas(d, "GL_ARB_buffer_storage"));
+	if (!d->bufferStorage) {
+		d->gl.BufferStorage = NULL;
+	}
+	d->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &d->uniformAlign);
+	d->storageAlign = 16;
+	if (d->compute) {
+		d->gl.GetIntegerv(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &d->storageAlign);
+	}
+	d->uniformAlign = d->uniformAlign > 0 ? d->uniformAlign : 256;
+	d->storageAlign = d->storageAlign > 0 ? d->storageAlign : 16;
+	if (options->debug && d->gl.DebugMessageCallback) {
+		d->gl.Enable(GL_DEBUG_OUTPUT);
+		d->gl.Enable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+		d->gl.DebugMessageCallback(message, d);
+	}
+
+	struct GfxCaps* caps = &d->base.caps;
+	snprintf(caps->renderer, sizeof caps->renderer, "%s (OpenGL%s %d.%d)", renderer ? renderer : "?", d->es ? " ES" : "", major, minor);
+	d->gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, &caps->maxTextureSize);
+	GLint samples = 1;
+	d->gl.GetIntegerv(GL_MAX_SAMPLES, &samples);
+	caps->maxSamples = samples >= 4 ? 4 : samples >= 2 ? 2 : 1;
+	GLint fragmentStorage = 0;
+	if (d->compute) {
+		d->gl.GetIntegerv(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS, &fragmentStorage);
+	}
+	caps->fragmentStores = fragmentStorage > 0;
+
+	// The state every draw starts from: one vertex array, rows not padded, the scissor on and dithering off.
+	d->gl.GenVertexArrays(1, &d->vertexArray);
+	d->gl.BindVertexArray(d->vertexArray);
+	d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	d->gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+	d->gl.Enable(GL_SCISSOR_TEST);
+	d->gl.Disable(GL_DITHER);
+	for (int f = 0; f < 2; ++f) {
+		for (int u = 0; u < 3; ++u) {
+			for (int v = 0; v < 3; ++v) {
+				static const GLenum wraps[3] = { GL_CLAMP_TO_EDGE, GL_REPEAT, GL_MIRRORED_REPEAT };
+				GLuint s = 0;
+				d->gl.GenSamplers(1, &s);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_MIN_FILTER, f ? GL_LINEAR : GL_NEAREST);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_MAG_FILTER, f ? GL_LINEAR : GL_NEAREST);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_WRAP_S, (GLint) wraps[u]);
+				d->gl.SamplerParameteri(s, GL_TEXTURE_WRAP_T, (GLint) wraps[v]);
+				d->samplers[f][u][v] = s;
+			}
+		}
+	}
+	return &d->base;
+}
+
+static void destroy(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	if (d->passOpen) {
+		gglEndPass(device);
+	}
+	d->gl.Finish();
+	while (d->programs) {
+		gglProgramFree(d, d->programs);
+	}
+	gglFramebuffersFree(d);
+	while (d->textures) {
+		gglTextureFree(d, d->textures);
+	}
+	while (d->buffers) {
+		gglBufferFree(d, d->buffers);
+	}
+	while (d->readbacks) {
+		gglReadbackFree(d, d->readbacks);
+	}
+	gglTurnsFree(d);
+	for (int f = 0; f < 2; ++f) {
+		for (int u = 0; u < 3; ++u) {
+			d->gl.DeleteSamplers(3, d->samplers[f][u]);
+		}
+	}
+	d->gl.BindVertexArray(0);
+	d->gl.DeleteVertexArrays(1, &d->vertexArray);
+	if (d->options.debug && d->gl.DebugMessageCallback) {
+		d->gl.DebugMessageCallback(NULL, NULL);
+	}
+	free(d);
+}
+
+// ---- The window
+
+GfxTexture* gfxGlScreen(GfxDevice* device, int width, int height) {
+	struct GglDev* d = GGL(device);
+	if (d->screen && (d->screen->width != width || d->screen->height != height)) {
+		gglDestroyTexture(device, (GfxTexture*) d->screen);
+		d->screen = NULL;
+	}
+	if (!d->screen && width > 0 && height > 0) {
+		d->screen = GGL_TEX(gglCreateTexture(device, &(struct GfxTextureInfo) { width, height, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED, 1 }));
+	}
+	return (GfxTexture*) d->screen;
+}
+
+void gfxGlPresent(GfxDevice* device, unsigned framebuffer) {
+	struct GglDev* d = GGL(device);
+	if (d->passOpen) {
+		gglEndPass(device);
+	}
+	struct GglTex* t = d->screen;
+	if (t) {
+		d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, gglTextureFramebuffer(d, t));
+		d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+		d->gl.Disable(GL_SCISSOR_TEST);
+		// Its row 0 goes at the top, which is the framebuffer's last row.
+		d->gl.BlitFramebuffer(0, 0, t->width, t->height, 0, t->height, t->width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		d->gl.Enable(GL_SCISSOR_TEST);
+		d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+	}
+	gglFlush(device);
+}
+
+int gfxGlVersion(GfxDevice* device, bool* es) {
+	struct GglDev* d = GGL(device);
+	if (es) {
+		*es = d->es;
+	}
+	return d->version;
+}
+
+int gfxGlErrors(GfxDevice* device) {
+	return GGL(device)->debugErrors;
+}
+
+// ---- What gfx.c calls
+
+struct GfxMemoryUse gglMemoryUse(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	// GL doesn't say how much memory there is, so assume half the RAM, which a handheld's GPU shares.
+	long const pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+	size_t const budget = pages > 0 && page > 0 ? (size_t) pages * (size_t) page / 2 : 0;
+	return (struct GfxMemoryUse) { d->used, d->used, budget };
+}
+
+static const struct GfxBackend backend = {
+	.Destroy = destroy,
+#define GGL_ENTRY(name) .name = ggl##name,
+#define GGL_R(ret, name, params, args) GGL_ENTRY(name)
+#define GGL_V(name, params, args) GGL_ENTRY(name)
+	GFX_CALLS(GGL_R, GGL_V)
+#undef GGL_R
+#undef GGL_V
+#undef GGL_ENTRY
+};

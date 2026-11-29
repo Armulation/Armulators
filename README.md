@@ -19,19 +19,22 @@ Code shared by armGBA, armN64 and armPSX.
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
-  as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk` (GL's is to come): devices of
-  its own or a libretro frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and
-  pipelines made once for each state, fewer where the GPU has extended dynamic state. Made by
-  `armulators_gfx()` (`cmake/gfx.cmake`); `tests/gfx` draws with it on the machine's Vulkan, and
+  as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
+  frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for
+  each state, fewer where the GPU has extended dynamic state. GL's is `gfx/gl` (`gfx-gl.h`): GLES 3.0 or
+  GL 3.3 core and up, on a context its caller made, running the same shaders as GLSL. Made by
+  `armulators_gfx()` (`cmake/gfx.cmake`); `tests/gfx` draws with it on the machine's Vulkan and GL, and
   `gfx-alloc-bench` there times VMA against allocations of gfx's own on the device it runs on.
 - `cmake/vulkan.cmake`: what a Vulkan renderer builds with. `armulators-vulkan` has Vulkan's headers
   (`deps/vulkan`) and libretro's Vulkan interface (`libretro/vulkan/libretro_vulkan.h`).
   `armulators_spirv()` (`cmake/spirv.cmake`) compiles shaders to SPIR-V as the core builds, by
-  `tools/spirv`, into headers the renderer includes. `armulators_glslang()` (`cmake/glslang.cmake`)
+  `tools/spirv`, into headers the renderer includes, with each shader's GLSL for gfx's GL backend beside
+  it (by SPIRV-Cross). `armulators_glslang()` (`cmake/glslang.cmake`)
   makes `armulators-glslang`, glslang for a core that compiles shaders as it runs.
 - `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its
-  README), glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`) and AMD's
-  Vulkan Memory Allocator 3.5.0 (`deps/vma`).
+  README), glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's
+  Vulkan Memory Allocator 3.5.0 (`deps/vma`) and SPIRV-Cross's GLSL backend (`deps/SPIRV-Cross`, a build
+  tool's only).
 - `tests/`: Armulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`
   in `build`).
 
@@ -89,5 +92,6 @@ Licensed under the GNU General Public License, version 2 or (at your option) any
 (`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own
 headers), `app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font
 License 1.1, `LICENSES/OFL-1.1.txt`) and `deps/`: glslang under the licenses in `deps/glslang`, the
-Vulkan headers in `deps/vulkan` Apache-2.0 OR MIT, and the rest MIT and public domain, as each file
-states.
+Vulkan headers in `deps/vulkan` and SPIRV-Cross in `deps/SPIRV-Cross` Apache-2.0 OR MIT (SPIRV-Cross's
+Khronos headers under their own, in `deps/SPIRV-Cross/LICENSES`), and the rest MIT and public domain,
+as each file states.

@@ -8,6 +8,14 @@ target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../li
 target_link_libraries(gfx-test armulators-gfx ${CMAKE_DL_LIBS})
 armulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp)
 add_test(NAME gfx COMMAND gfx-test)
+# Test the GL backend too where there's EGL. That's Mesa's, with no window, and llvmpipe if there's no GPU.
+find_path(EGL_INCLUDE_DIR EGL/egl.h)
+find_library(EGL_LIBRARY EGL)
+if(EGL_INCLUDE_DIR AND EGL_LIBRARY)
+	target_compile_definitions(gfx-test PRIVATE GFX_TEST_GL)
+	target_include_directories(gfx-test PRIVATE ${EGL_INCLUDE_DIR})
+	target_link_libraries(gfx-test ${EGL_LIBRARY})
+endif()
 
 # gfx-alloc-bench (alloc-bench.c) compares VMA with gfx's own allocations. It's meant to be run on the target
 # device. ctest runs a short version so it keeps working.

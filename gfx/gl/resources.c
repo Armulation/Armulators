@@ -1,0 +1,715 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+
+// Buffers, streams, textures, copies and readbacks on GL, and the turns that streams cycle through.
+
+#include "gl.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+// ---- Formats
+
+struct GglFormat gglFormat(enum GfxFormat format) {
+	switch (format) {
+	case GFX_FORMAT_RGBA8:
+	case GFX_FORMAT_BGRA8:
+		return (struct GglFormat) { GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, false };
+	case GFX_FORMAT_RGB565:
+		return (struct GglFormat) { GL_RGB565, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, false };
+	case GFX_FORMAT_R8:
+		return (struct GglFormat) { GL_R8, GL_RED, GL_UNSIGNED_BYTE, false };
+	case GFX_FORMAT_R16UI:
+		return (struct GglFormat) { GL_R16UI, GL_RED_INTEGER, GL_UNSIGNED_SHORT, true };
+	case GFX_FORMAT_R32UI:
+		return (struct GglFormat) { GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, true };
+	case GFX_FORMAT_R32F:
+		return (struct GglFormat) { GL_R32F, GL_RED, GL_FLOAT, false };
+	case GFX_FORMAT_RGBA16F:
+		return (struct GglFormat) { GL_RGBA16F, GL_RGBA, GL_HALF_FLOAT, false };
+	case GFX_FORMAT_DEPTH:
+		return (struct GglFormat) { GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, false };
+	case GFX_FORMAT_DEPTH_STENCIL:
+		return (struct GglFormat) { GL_DEPTH24_STENCIL8, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, false };
+	default:
+		return (struct GglFormat) { 0, 0, 0, false };
+	}
+}
+
+// Whether GLES 3.0 can draw into the format. Desktop GL can draw into all of them.
+static bool renderable(struct GglDev* d, enum GfxFormat format) {
+	return !d->es || (format != GFX_FORMAT_R32F && format != GFX_FORMAT_RGBA16F) || gglHas(d, "GL_EXT_color_buffer_float");
+}
+
+// ---- Turns and streams
+
+// Sends the turn's streams to GL, up to what the CPU has written, before the commands that read them.
+void gglSync(struct GglDev* d) {
+	struct GglTurn* t = &d->turns[d->turn];
+	for (int i = 0; i <= t->current && i < t->blockCount; ++i) {
+		struct GglBuf* b = t->blocks[i];
+		if (b->used > b->sent) {
+			d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+			d->gl.BufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr) b->sent, (GLsizeiptr) (b->used - b->sent), b->bytes + b->sent);
+			b->sent = b->used;
+		}
+	}
+}
+
+static struct GglBuf* streamBlock(struct GglDev* d, size_t size) {
+	struct GglBuf* b = calloc(1, sizeof *b);
+	if (!b || !(b->bytes = malloc(size))) {
+		free(b);
+		return NULL;
+	}
+	b->size = size, b->stream = true, b->usage = GFX_BUFFER_VERTEX | GFX_BUFFER_INDEX | GFX_BUFFER_UNIFORM | GFX_BUFFER_STORAGE;
+	d->gl.GenBuffers(1, &b->name);
+	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+	d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) size, NULL, GL_STREAM_DRAW);
+	d->used += size;
+	return b;
+}
+
+static void blockFree(struct GglDev* d, struct GglBuf* b) {
+	d->gl.DeleteBuffers(1, &b->name);
+	d->used -= b->size;
+	free(b->bytes);
+	free(b);
+}
+
+void* gglStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
+	struct GglDev* d = GGL(device);
+	struct GglTurn* t = &d->turns[d->turn];
+	// Anything in a stream may be bound as a uniform or storage buffer, and GL places those at its own
+	// alignment steps.
+	size_t step = (size_t) (d->uniformAlign > d->storageAlign ? d->uniformAlign : d->storageAlign);
+	step = align > step ? align : step;
+	struct GglBuf* b = t->current < t->blockCount ? t->blocks[t->current] : NULL;
+	size_t offset = b ? (b->used + step - 1) / step * step : 0;
+	if (!b || offset + size > b->size) {
+		// Use the turn's next block that's large enough, or make a new one as large as the request needs.
+		int next = b ? t->current + 1 : 0;
+		while (next < t->blockCount && t->blocks[next]->size < size) {
+			++next;
+		}
+		if (next == t->blockCount) {
+			size_t want = GGL_STREAM_MIN;
+			while (want < size) {
+				want *= 2;
+			}
+			struct GglBuf** more = realloc(t->blocks, (size_t) (t->blockCount + 1) * sizeof *more);
+			struct GglBuf* block = more ? streamBlock(d, want) : NULL;
+			if (more) {
+				t->blocks = more;
+			}
+			if (!block) {
+				gfxFail(device, "no memory for %zu bytes of a stream", size);
+				return NULL;
+			}
+			t->blocks[t->blockCount++] = block;
+		}
+		// A block skipped for being too small stays empty this turn.
+		t->current = next;
+		b = t->blocks[next];
+		b->used = b->sent = 0;
+		offset = 0;
+	}
+	b->used = offset + size;
+	*ref = (GfxRef) { (GfxBuffer*) b, offset };
+	return b->bytes + offset;
+}
+
+// Moves on to the next turn. Once that turn's last use is done, its streams are written from the start
+// again, or after enough quiet turns they're freed, to be made again as large as they're needed.
+static void turnNext(struct GglDev* d) {
+	struct GglTurn* t = &d->turns[d->turn];
+	size_t used = 0, room = 0;
+	for (int i = 0; i < t->blockCount; ++i) {
+		used += t->blocks[i]->used, room += t->blocks[i]->size;
+	}
+	t->quiet = room > GGL_STREAM_MIN && used < room / 4 ? t->quiet + 1 : 0;
+	if (t->fence) {
+		d->gl.DeleteSync(t->fence);
+	}
+	t->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	d->turn = (d->turn + 1) % GGL_TURNS;
+	t = &d->turns[d->turn];
+	if (t->fence) {
+		d->gl.ClientWaitSync(t->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+		d->gl.DeleteSync(t->fence);
+		t->fence = NULL;
+	}
+	if (t->quiet >= GGL_STREAM_QUIET) {
+		for (int i = 0; i < t->blockCount; ++i) {
+			blockFree(d, t->blocks[i]);
+		}
+		t->blockCount = 0;
+		t->quiet = 0;
+	}
+	for (int i = 0; i < t->blockCount; ++i) {
+		t->blocks[i]->used = t->blocks[i]->sent = 0;
+	}
+	t->current = 0;
+	d->pushSent = false;
+}
+
+void gglTurnsFree(struct GglDev* d) {
+	for (int i = 0; i < GGL_TURNS; ++i) {
+		struct GglTurn* t = &d->turns[i];
+		if (t->fence) {
+			d->gl.DeleteSync(t->fence);
+		}
+		for (int b = 0; b < t->blockCount; ++b) {
+			blockFree(d, t->blocks[b]);
+		}
+		free(t->blocks);
+		memset(t, 0, sizeof *t);
+	}
+}
+
+void gglFlush(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	gglSync(d);
+	turnNext(d);
+	d->gl.Flush();
+}
+
+void gglFinish(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	gglFlush(device);
+	d->gl.Finish();
+}
+
+// ---- Buffers
+
+GfxBuffer* gglCreateBuffer(GfxDevice* device, const struct GfxBufferInfo* info) {
+	struct GglDev* d = GGL(device);
+	struct GglBuf* b = calloc(1, sizeof *b);
+	if (!b || !info->size) {
+		free(b);
+		gfxFail(device, info->size ? "out of memory" : "a buffer of no bytes");
+		return NULL;
+	}
+	b->size = info->size, b->usage = info->usage, b->memory = info->memory;
+	d->gl.GenBuffers(1, &b->name);
+	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+	if (info->memory == GFX_MEMORY_SHARED && d->bufferStorage) {
+		GLbitfield const flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+		d->gl.BufferStorage(GL_COPY_WRITE_BUFFER, (GLsizeiptr) b->size, NULL, flags | GL_DYNAMIC_STORAGE_BIT);
+		b->mapped = d->gl.MapBufferRange(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr) b->size, flags);
+		b->persistent = b->mapped != NULL;
+	}
+	if (!b->persistent) {
+		d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) b->size, NULL, GL_DYNAMIC_DRAW);
+		// Without persistent mapping, a shared buffer's memory is the CPU's, sent before each use.
+		if (info->memory == GFX_MEMORY_SHARED && !(b->mapped = calloc(1, b->size))) {
+			d->gl.DeleteBuffers(1, &b->name);
+			free(b);
+			gfxFail(device, "out of memory");
+			return NULL;
+		}
+	}
+	d->used += b->size;
+	GGL_LINK(d->buffers, b);
+	return (GfxBuffer*) b;
+}
+
+void gglBufferFree(struct GglDev* d, struct GglBuf* b) {
+	if (b->persistent) {
+		d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+		d->gl.UnmapBuffer(GL_COPY_WRITE_BUFFER);
+	} else {
+		free(b->mapped);
+	}
+	d->gl.DeleteBuffers(1, &b->name);
+	d->used -= b->size;
+	GGL_UNLINK(d->buffers, b);
+	free(b);
+}
+
+void gglDestroyBuffer(GfxDevice* device, GfxBuffer* buffer) {
+	struct GglBuf* b = GGL_BUF(buffer);
+	if (b) {
+		gglBufferFree(GGL(device), b);
+	}
+}
+
+void* gglMapBuffer(GfxDevice* device, GfxBuffer* buffer) {
+	struct GglBuf* b = GGL_BUF(buffer);
+	if (!b->mapped) {
+		gfxFail(device, "only a shared buffer is mapped");
+	}
+	return b->mapped;
+}
+
+// Sends a shared buffer's memory to GL when it isn't persistently mapped, before a command uses it.
+void gglSendShared(struct GglDev* d, struct GglBuf* b) {
+	if (b && !b->stream && b->mapped && !b->persistent) {
+		d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+		d->gl.BufferSubData(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr) b->size, b->mapped);
+	}
+}
+
+void gglUpdateBuffer(GfxDevice* device, GfxBuffer* buffer, size_t offset, const void* data, size_t size) {
+	struct GglDev* d = GGL(device);
+	struct GglBuf* b = GGL_BUF(buffer);
+	if (offset + size > b->size) {
+		gfxFail(device, "an update past its buffer's end");
+		return;
+	}
+	if (b->mapped) {
+		memcpy((uint8_t*) b->mapped + offset, data, size);
+		return;
+	}
+	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+	d->gl.BufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr) offset, (GLsizeiptr) size, data);
+}
+
+void gglCopyBuffer(GfxDevice* device, GfxRef to, GfxRef from, size_t size) {
+	struct GglDev* d = GGL(device);
+	gglSync(d);
+	gglSendShared(d, GGL_BUF(from.buffer));
+	d->gl.BindBuffer(GL_COPY_READ_BUFFER, GGL_BUF(from.buffer)->name);
+	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, GGL_BUF(to.buffer)->name);
+	d->gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr) from.offset, (GLintptr) to.offset, (GLsizeiptr) size);
+}
+
+// ---- Textures
+
+static GLenum attachmentOf(enum GfxFormat format) {
+	return format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : format == GFX_FORMAT_DEPTH ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0;
+}
+
+// Returns a framebuffer with only this texture attached, bound for reading. It's made the first time.
+GLuint gglTextureFramebuffer(struct GglDev* d, struct GglTex* t) {
+	if (!t->framebuffer) {
+		d->gl.GenFramebuffers(1, &t->framebuffer);
+		d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, t->framebuffer);
+		if (t->renderbuffer) {
+			d->gl.FramebufferRenderbuffer(GL_READ_FRAMEBUFFER, attachmentOf(t->format), GL_RENDERBUFFER, t->renderbuffer);
+		} else {
+			d->gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, attachmentOf(t->format), GL_TEXTURE_2D, t->name, 0);
+		}
+	}
+	d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, t->framebuffer);
+	if (!gfxFormatIsDepth(t->format)) {
+		d->gl.ReadBuffer(GL_COLOR_ATTACHMENT0);
+	}
+	return t->framebuffer;
+}
+
+// Clears one color attachment, leaving the masks and scissor for the next draw to set.
+static void clearColor(struct GglDev* d, GLint drawBuffer, enum GfxFormat format, const float value[4]) {
+	d->gl.Disable(GL_SCISSOR_TEST);
+	d->gl.ColorMask(1, 1, 1, 1);
+	if (gglFormat(format).integer) {
+		GLuint const u[4] = { (GLuint) value[0], (GLuint) value[1], (GLuint) value[2], (GLuint) value[3] };
+		d->gl.ClearBufferuiv(GL_COLOR, drawBuffer, u);
+	} else {
+		d->gl.ClearBufferfv(GL_COLOR, drawBuffer, value);
+	}
+	d->gl.Enable(GL_SCISSOR_TEST);
+	d->appliedValid = false;
+}
+
+static void clearDepth(struct GglDev* d, enum GfxFormat format, float depth, int stencil) {
+	d->gl.Disable(GL_SCISSOR_TEST);
+	d->gl.DepthMask(1);
+	if (format == GFX_FORMAT_DEPTH_STENCIL) {
+		d->gl.StencilMask(0xFF);
+		d->gl.ClearBufferfi(GL_DEPTH_STENCIL, 0, depth, stencil);
+	} else {
+		d->gl.ClearBufferfv(GL_DEPTH, 0, &depth);
+	}
+	d->gl.Enable(GL_SCISSOR_TEST);
+	d->appliedValid = false;
+}
+
+// Gives a new texture the contents gfx starts textures with: zeros, or depth 1 and stencil 0.
+static void zero(struct GglDev* d, struct GglTex* t) {
+	static const float none[4] = { 0, 0, 0, 0 };
+	if (t->renderbuffer || renderable(d, t->format)) {
+		d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, gglTextureFramebuffer(d, t));
+		if (gfxFormatIsDepth(t->format)) {
+			clearDepth(d, t->format, 1, 0);
+		} else {
+			clearColor(d, 0, t->format, none);
+		}
+		gglPassRestore(d);
+		return;
+	}
+	struct GglFormat const f = gglFormat(t->format);
+	size_t const row = (size_t) t->width * (size_t) gfxFormatBytes(t->format);
+	uint8_t* zeros = calloc(row, 16);
+	for (int y = 0; zeros && y < t->height; y += 16) {
+		d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, y, t->width, t->height - y < 16 ? t->height - y : 16, f.format, f.type, zeros);
+	}
+	free(zeros);
+}
+
+GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* info) {
+	struct GglDev* d = GGL(device);
+	struct GglFormat const f = gglFormat(info->format);
+	if (!f.internal || info->width < 1 || info->height < 1 || info->width > d->base.caps.maxTextureSize ||
+	    info->height > d->base.caps.maxTextureSize) {
+		gfxFail(device, "a texture GL can't make (format %d, %dx%d)", (int) info->format, info->width, info->height);
+		return NULL;
+	}
+	struct GglTex* t = calloc(1, sizeof *t);
+	if (!t) {
+		gfxFail(device, "out of memory");
+		return NULL;
+	}
+	t->width = info->width, t->height = info->height, t->format = info->format, t->usage = info->usage;
+	t->samples = info->samples > 1 ? (info->samples < d->base.caps.maxSamples ? info->samples : d->base.caps.maxSamples) : 1;
+	if (t->samples > 1) {
+		d->gl.GenRenderbuffers(1, &t->renderbuffer);
+		d->gl.BindRenderbuffer(GL_RENDERBUFFER, t->renderbuffer);
+		d->gl.RenderbufferStorageMultisample(GL_RENDERBUFFER, t->samples, f.internal, t->width, t->height);
+	} else {
+		d->gl.GenTextures(1, &t->name);
+		d->gl.BindTexture(GL_TEXTURE_2D, t->name);
+		if (d->gl.TexStorage2D) {
+			d->gl.TexStorage2D(GL_TEXTURE_2D, 1, f.internal, t->width, t->height);
+		} else {
+			d->gl.TexImage2D(GL_TEXTURE_2D, 0, (GLint) f.internal, t->width, t->height, 0, f.format, f.type, NULL);
+		}
+		d->gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+	}
+	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
+	d->used += (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
+	GGL_LINK(d->textures, t);
+	zero(d, t);
+	return (GfxTexture*) t;
+}
+
+void gglTextureFree(struct GglDev* d, struct GglTex* t) {
+	gglFramebuffersForget(d, t);
+	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
+		if (d->slots[i].texture == t) {
+			d->slots[i].texture = NULL;
+		}
+	}
+	if (d->screen == t) {
+		d->screen = NULL;
+	}
+	if (t->framebuffer) {
+		d->gl.DeleteFramebuffers(1, &t->framebuffer);
+	}
+	if (t->renderbuffer) {
+		d->gl.DeleteRenderbuffers(1, &t->renderbuffer);
+	} else {
+		d->gl.DeleteTextures(1, &t->name);
+	}
+	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
+	d->used -= (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
+	GGL_UNLINK(d->textures, t);
+	free(t);
+}
+
+void gglDestroyTexture(GfxDevice* device, GfxTexture* texture) {
+	struct GglTex* t = GGL_TEX(texture);
+	if (t) {
+		gglTextureFree(GGL(device), t);
+	}
+}
+
+// Checks that the texture is a color one that can be uploaded, copied and read, and that the rectangle
+// is inside it.
+static bool colorRect(GfxDevice* device, struct GglTex* t, int x, int y, int width, int height) {
+	if (!gfxFormatBytes(t->format) || t->renderbuffer || (t->usage & GFX_TEXTURE_TRANSIENT)) {
+		gfxFail(device, "only a color texture's pixels are uploaded, copied or read (one sample, not transient)");
+		return false;
+	}
+	if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > t->width || y + height > t->height) {
+		gfxFail(device, "a rectangle outside its texture");
+		return false;
+	}
+	return true;
+}
+
+void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch) {
+	struct GglDev* d = GGL(device);
+	struct GglTex* t = GGL_TEX(texture);
+	if (!colorRect(device, t, x, y, width, height)) {
+		return;
+	}
+	struct GglFormat const f = gglFormat(t->format);
+	size_t const bytes = (size_t) gfxFormatBytes(t->format), row = (size_t) width * bytes;
+	pitch = pitch ? pitch : row;
+	d->gl.BindTexture(GL_TEXTURE_2D, t->name);
+	if (t->format == GFX_FORMAT_BGRA8) {
+		// Swap red and blue a row at a time.
+		uint8_t* swapped = malloc(row);
+		for (int r = 0; swapped && r < height; ++r) {
+			const uint8_t* in = (const uint8_t*) pixels + (size_t) r * pitch;
+			for (size_t i = 0; i < row; i += 4) {
+				swapped[i] = in[i + 2], swapped[i + 1] = in[i + 1], swapped[i + 2] = in[i], swapped[i + 3] = in[i + 3];
+			}
+			d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y + r, width, 1, f.format, f.type, swapped);
+		}
+		free(swapped);
+		return;
+	}
+	if (pitch % bytes) {
+		for (int r = 0; r < height; ++r) {
+			d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y + r, width, 1, f.format, f.type, (const uint8_t*) pixels + (size_t) r * pitch);
+		}
+		return;
+	}
+	d->gl.PixelStorei(GL_UNPACK_ROW_LENGTH, (GLint) (pitch / bytes));
+	d->gl.TexSubImage2D(GL_TEXTURE_2D, 0, x, y, width, height, f.format, f.type, pixels);
+	d->gl.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+}
+
+// Blits a rectangle from one framebuffer to another, with the scissor off because blits are clipped to it.
+static void blit(struct GglDev* d, struct GglTex* to, const int toRect[4], struct GglTex* from, const int fromRect[4], GLenum filter) {
+	GLbitfield const mask = to->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT
+	                        : to->format == GFX_FORMAT_DEPTH        ? GL_DEPTH_BUFFER_BIT
+	                                                                 : GL_COLOR_BUFFER_BIT;
+	gglSync(d);
+	gglTextureFramebuffer(d, to);
+	d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, to->framebuffer);
+	gglTextureFramebuffer(d, from);
+	d->gl.Disable(GL_SCISSOR_TEST);
+	d->gl.BlitFramebuffer(fromRect[0], fromRect[1], fromRect[0] + fromRect[2], fromRect[1] + fromRect[3], toRect[0], toRect[1], toRect[0] + toRect[2],
+	                      toRect[1] + toRect[3], mask, mask == GL_COLOR_BUFFER_BIT ? filter : GL_NEAREST);
+	d->gl.Enable(GL_SCISSOR_TEST);
+	d->appliedValid = false;
+	gglPassRestore(d);
+}
+
+void gglCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height) {
+	struct GglTex *a = GGL_TEX(to), *b = GGL_TEX(from);
+	if (a->format != b->format && !(gfxFormatBytes(a->format) == 4 && gfxFormatBytes(b->format) == 4)) {
+		gfxFail(device, "a copy between textures of different formats");
+		return;
+	}
+	int const toRect[4] = { toX, toY, width, height }, fromRect[4] = { fromX, fromY, width, height };
+	blit(GGL(device), a, toRect, b, fromRect, GL_NEAREST);
+}
+
+void gglBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter) {
+	blit(GGL(device), GGL_TEX(to), toRect, GGL_TEX(from), fromRect, filter == GFX_LINEAR ? GL_LINEAR : GL_NEAREST);
+}
+
+void gglClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]) {
+	struct GglDev* d = GGL(device);
+	struct GglTex* t = GGL_TEX(texture);
+	d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, gglTextureFramebuffer(d, t));
+	if (gfxFormatIsDepth(t->format)) {
+		clearDepth(d, t->format, value[0], (int) value[1]);
+	} else {
+		clearColor(d, 0, t->format, value);
+	}
+	gglPassRestore(d);
+}
+
+// ---- Readbacks
+
+GfxReadback* gglCreateReadback(GfxDevice* device, size_t size) {
+	struct GglDev* d = GGL(device);
+	struct GglReadback* r = calloc(1, sizeof *r);
+	if (!r || !(r->data = malloc(size ? size : 1))) {
+		free(r);
+		gfxFail(device, "out of memory");
+		return NULL;
+	}
+	r->size = size;
+	d->gl.GenBuffers(1, &r->pack);
+	GGL_LINK(d->readbacks, r);
+	return (GfxReadback*) r;
+}
+
+void gglReadbackFree(struct GglDev* d, struct GglReadback* r) {
+	if (r->fence) {
+		d->gl.DeleteSync(r->fence);
+	}
+	d->gl.DeleteBuffers(1, &r->pack);
+	GGL_UNLINK(d->readbacks, r);
+	free(r->data);
+	free(r);
+}
+
+void gglDestroyReadback(GfxDevice* device, GfxReadback* readback) {
+	if (readback) {
+		gglReadbackFree(GGL(device), (struct GglReadback*) readback);
+	}
+}
+
+// Makes the pack buffer at least bytes large and binds it to target.
+static void packRoom(struct GglDev* d, struct GglReadback* r, GLenum target, size_t bytes) {
+	d->gl.BindBuffer(target, r->pack);
+	d->gl.BufferData(target, (GLsizeiptr) bytes, NULL, GL_STREAM_READ);
+}
+
+// How a texture's pixels are read back: the one way GLES always supports for its kind (RGBA bytes, RGBA
+// integers or RGBA floats), and how many bytes a pixel takes that way.
+static GLenum readType(enum GfxFormat format, GLenum* glFormat, int* bytes) {
+	switch (format) {
+	case GFX_FORMAT_R16UI:
+	case GFX_FORMAT_R32UI:
+		*glFormat = GL_RGBA_INTEGER, *bytes = 16;
+		return GL_UNSIGNED_INT;
+	case GFX_FORMAT_R32F:
+	case GFX_FORMAT_RGBA16F:
+		*glFormat = GL_RGBA, *bytes = 16;
+		return GL_FLOAT;
+	default:
+		*glFormat = GL_RGBA, *bytes = 4;
+		return GL_UNSIGNED_BYTE;
+	}
+}
+
+void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* texture, int x, int y, int width, int height) {
+	struct GglDev* d = GGL(device);
+	struct GglReadback* r = (struct GglReadback*) readback;
+	struct GglTex* t = GGL_TEX(texture);
+	if (!colorRect(device, t, x, y, width, height)) {
+		return;
+	}
+	size_t const got = (size_t) width * (size_t) height * (size_t) gfxFormatBytes(t->format);
+	if (got > r->size) {
+		gfxFail(device, "a readback of %zu bytes into %zu", got, r->size);
+		return;
+	}
+	gglSync(d);
+	GLenum format;
+	int bytes;
+	GLenum const type = readType(t->format, &format, &bytes);
+	gglTextureFramebuffer(d, t);
+	packRoom(d, r, GL_PIXEL_PACK_BUFFER, (size_t) width * (size_t) height * (size_t) bytes);
+	d->gl.ReadPixels(x, y, width, height, format, type, NULL);
+	d->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	gglPassRestore(d);
+	if (r->fence) {
+		d->gl.DeleteSync(r->fence);
+	}
+	r->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	r->format = t->format, r->pixels = width * height, r->fromBuffer = false, r->got = got, r->ready = false;
+}
+
+void gglReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t size) {
+	struct GglDev* d = GGL(device);
+	struct GglReadback* r = (struct GglReadback*) readback;
+	if (size > r->size) {
+		gfxFail(device, "a readback of %zu bytes into %zu", size, r->size);
+		return;
+	}
+	gglSync(d);
+	gglSendShared(d, GGL_BUF(ref.buffer));
+	packRoom(d, r, GL_COPY_WRITE_BUFFER, size);
+	d->gl.BindBuffer(GL_COPY_READ_BUFFER, GGL_BUF(ref.buffer)->name);
+	d->gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr) ref.offset, 0, (GLsizeiptr) size);
+	if (r->fence) {
+		d->gl.DeleteSync(r->fence);
+	}
+	r->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	r->fromBuffer = true, r->got = size, r->ready = false;
+}
+
+static uint16_t half(float f) {
+	uint32_t bits;
+	memcpy(&bits, &f, 4);
+	uint32_t const sign = bits >> 16 & 0x8000;
+	int const exponent = (int) (bits >> 23 & 0xFF) - 127 + 15;
+	uint32_t const mantissa = bits & 0x7FFFFF;
+	if (exponent <= 0) {
+		return (uint16_t) sign;
+	}
+	if (exponent >= 31) {
+		return (uint16_t) (sign | 0x7C00 | ((bits >> 23 & 0xFF) == 0xFF && mantissa ? 0x200 : 0));
+	}
+	return (uint16_t) (sign | (uint32_t) exponent << 10 | (mantissa + 0x1000) >> 13);
+}
+
+// Turns what GL read back into the texture's own bytes.
+static void unpack(struct GglReadback* r, const uint8_t* in) {
+	uint8_t* out = r->data;
+	for (int i = 0; i < r->pixels; ++i) {
+		// Four bytes a pixel, or sixteen for integers and floats.
+		const uint8_t* p = in + (size_t) i * 4;
+		uint32_t u[4];
+		float f[4];
+		if (r->format == GFX_FORMAT_R16UI || r->format == GFX_FORMAT_R32UI) {
+			memcpy(u, in + (size_t) i * 16, 16);
+		} else if (r->format == GFX_FORMAT_R32F || r->format == GFX_FORMAT_RGBA16F) {
+			memcpy(f, in + (size_t) i * 16, 16);
+		}
+		switch (r->format) {
+		case GFX_FORMAT_RGBA8:
+			memcpy(out + (size_t) i * 4, p, 4);
+			break;
+		case GFX_FORMAT_BGRA8:
+			out[i * 4] = p[2], out[i * 4 + 1] = p[1], out[i * 4 + 2] = p[0], out[i * 4 + 3] = p[3];
+			break;
+		case GFX_FORMAT_RGB565: {
+			uint16_t const c = (uint16_t) ((p[0] * 31 + 127) / 255 << 11 | (p[1] * 63 + 127) / 255 << 5 | (p[2] * 31 + 127) / 255);
+			memcpy(out + (size_t) i * 2, &c, 2);
+			break;
+		}
+		case GFX_FORMAT_R8:
+			out[i] = p[0];
+			break;
+		case GFX_FORMAT_R16UI: {
+			uint16_t const c = (uint16_t) u[0];
+			memcpy(out + (size_t) i * 2, &c, 2);
+			break;
+		}
+		case GFX_FORMAT_R32UI:
+			memcpy(out + (size_t) i * 4, &u[0], 4);
+			break;
+		case GFX_FORMAT_R32F:
+			memcpy(out + (size_t) i * 4, &f[0], 4);
+			break;
+		case GFX_FORMAT_RGBA16F:
+			for (int c = 0; c < 4; ++c) {
+				uint16_t const h = half(f[c]);
+				memcpy(out + (size_t) i * 8 + (size_t) c * 2, &h, 2);
+			}
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback) {
+	struct GglDev* d = GGL(device);
+	struct GglReadback* r = (struct GglReadback*) readback;
+	if (!r->fence) {
+		return r->ready ? r->data : NULL;
+	}
+	GLenum const waited = d->gl.ClientWaitSync(r->fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+	d->gl.DeleteSync(r->fence);
+	r->fence = NULL;
+	if (waited == GL_WAIT_FAILED) {
+		gfxFail(device, "the GPU never finished a readback");
+		return NULL;
+	}
+	GLenum const target = r->fromBuffer ? GL_COPY_READ_BUFFER : GL_PIXEL_PACK_BUFFER;
+	GLenum format;
+	int bytes = 1;
+	if (!r->fromBuffer) {
+		readType(r->format, &format, &bytes);
+	}
+	size_t const mapped = r->fromBuffer ? r->got : (size_t) r->pixels * (size_t) bytes;
+	d->gl.BindBuffer(target, r->pack);
+	const uint8_t* in = d->gl.MapBufferRange(target, 0, (GLsizeiptr) mapped, GL_MAP_READ_BIT);
+	if (!in) {
+		d->gl.BindBuffer(target, 0);
+		gfxFail(device, "a readback that couldn't be mapped");
+		return NULL;
+	}
+	if (r->fromBuffer) {
+		memcpy(r->data, in, r->got);
+	} else {
+		unpack(r, in);
+	}
+	d->gl.UnmapBuffer(target);
+	d->gl.BindBuffer(target, 0);
+	r->ready = true;
+	return r->data;
+}

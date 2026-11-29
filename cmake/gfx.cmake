@@ -1,11 +1,12 @@
-# gfx (gfx/gfx.h) is Armulators' graphics layer: one C interface over Vulkan (gfx/vk), used by the
-# renderers and the app.
+# gfx (gfx/gfx.h) is Armulators' graphics layer: one C interface over Vulkan (gfx/vk) and GL (gfx/gl),
+# used by the renderers and the app.
 #
 #   armulators_gfx()
 #
 # creates armulators-gfx, a static library, once. It needs C++ for AMD's Vulkan Memory Allocator
 # (deps/vma), so call it after enable_language(CXX). The library is only built when a target links it.
-# Vulkan is loaded at run time (libvulkan, or the libretro frontend's), so nothing is linked for it.
+# Vulkan is loaded at run time (libvulkan, or the libretro frontend's) and GL comes from the caller's
+# context, so neither is linked.
 
 include(${CMAKE_CURRENT_LIST_DIR}/vulkan.cmake)
 set(ARMULATORS_GFX_DIR ${CMAKE_CURRENT_LIST_DIR}/.. CACHE INTERNAL "")
@@ -17,7 +18,8 @@ function(armulators_gfx)
 	set(root ${ARMULATORS_GFX_DIR})
 	find_package(Threads REQUIRED)
 	add_library(armulators-gfx STATIC ${root}/gfx/gfx.c ${root}/gfx/vk/device.c ${root}/gfx/vk/memory.c ${root}/gfx/vk/pipeline.c
-		${root}/gfx/vk/commands.c ${root}/gfx/vk/present.c ${root}/gfx/vk/frontend.c ${root}/gfx/vk/vma.cpp)
+		${root}/gfx/vk/commands.c ${root}/gfx/vk/present.c ${root}/gfx/vk/frontend.c ${root}/gfx/vk/vma.cpp
+		${root}/gfx/gl/device.c ${root}/gfx/gl/resources.c ${root}/gfx/gl/commands.c)
 	# libretro_vulkan.h includes libretro.h: gfx itself gets Armulators' copy, and a core gets its own.
 	target_include_directories(armulators-gfx PUBLIC ${root}/gfx PRIVATE ${root}/deps/vma ${root}/libretro)
 	target_link_libraries(armulators-gfx PUBLIC armulators-vulkan Threads::Threads ${CMAKE_DL_LIBS})

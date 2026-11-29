@@ -188,11 +188,16 @@ enum GfxBindingType {
 	GFX_BIND_STORAGE_TEXTURE,
 };
 
-// A shader's SPIR-V and its size in bytes, from an armulators_spirv() header's array and its sizeof.
+// A shader as armulators_spirv builds it: its SPIR-V for Vulkan, and its GLSL for GL (the struct
+// ArmulatorsGlsl in its header). GFX_CODE(name) fills one in from the shader's header, as in
+// GFX_CODE(blit_frag).
+struct ArmulatorsGlsl;
 struct GfxCode {
 	const uint32_t* words;
 	size_t size;
+	const struct ArmulatorsGlsl* glsl;
 };
+#define GFX_CODE(name) { name, sizeof name, &name##_glsl }
 
 struct GfxProgramInfo {
 	// Either a vertex and a fragment program, or a compute program.

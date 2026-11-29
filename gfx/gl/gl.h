@@ -1,0 +1,435 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+
+// Declarations shared by gfx's GL files. device.c creates the device on the caller's context, resources.c
+// has buffers, streams, textures and readbacks, and commands.c has programs, passes, state and draws.
+//
+// GL runs each call as it's made, so there are no command buffers. The CPU writes a stream's bytes into
+// memory of its own, and they go to the GL buffer before the commands that read them (gglSync). A turn
+// ends at gfxFlush with a fence, and its streams wait for that fence before they're written again.
+//
+// Naming: the device's functions are gglX, GL's own functions are gl.X (loaded from the caller's
+// getProcAddress, the same way armPSX's and armN64's renderers load theirs), and GL's constants are GL_X.
+
+#pragma once
+
+#include "../gfx-backend.h"
+#include "../gfx-gl.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+// What armulators-spirv writes next to a shader's SPIR-V (tools/spirv/glsl.cpp describes the layout).
+#ifndef ARMULATORS_GLSL_DEFINED
+#define ARMULATORS_GLSL_DEFINED
+struct ArmulatorsGlsl {
+	const char* es;
+	const char* desktop;
+	const char* layout;
+};
+#endif
+
+typedef unsigned GLenum;
+typedef unsigned GLuint;
+typedef int GLint;
+typedef int GLsizei;
+typedef unsigned GLbitfield;
+typedef unsigned char GLboolean;
+typedef float GLfloat;
+typedef char GLchar;
+typedef intptr_t GLintptr;
+typedef intptr_t GLsizeiptr;
+typedef uint64_t GLuint64;
+typedef struct __GLsync* GLsync;
+typedef void (*GLDEBUGPROC)(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* user);
+
+enum {
+	GL_ZERO = 0, GL_ONE = 1, GL_NONE = 0,
+	GL_POINTS = 0x0000, GL_LINES = 0x0001, GL_LINE_STRIP = 0x0003, GL_TRIANGLES = 0x0004, GL_TRIANGLE_STRIP = 0x0005, GL_TRIANGLE_FAN = 0x0006,
+	GL_NEVER = 0x0200,
+	GL_SRC_COLOR = 0x0300, GL_ONE_MINUS_SRC_COLOR = 0x0301, GL_SRC_ALPHA = 0x0302, GL_ONE_MINUS_SRC_ALPHA = 0x0303, GL_DST_ALPHA = 0x0304,
+	GL_ONE_MINUS_DST_ALPHA = 0x0305, GL_DST_COLOR = 0x0306, GL_ONE_MINUS_DST_COLOR = 0x0307, GL_SRC_ALPHA_SATURATE = 0x0308,
+	GL_CONSTANT_COLOR = 0x8001, GL_ONE_MINUS_CONSTANT_COLOR = 0x8002, GL_CONSTANT_ALPHA = 0x8003, GL_ONE_MINUS_CONSTANT_ALPHA = 0x8004,
+	GL_FUNC_ADD = 0x8006, GL_MIN = 0x8007, GL_MAX = 0x8008, GL_FUNC_SUBTRACT = 0x800A, GL_FUNC_REVERSE_SUBTRACT = 0x800B,
+	GL_KEEP = 0x1E00, GL_REPLACE = 0x1E01, GL_INCR = 0x1E02, GL_DECR = 0x1E03, GL_INVERT = 0x150A, GL_INCR_WRAP = 0x8507, GL_DECR_WRAP = 0x8508,
+	GL_FRONT = 0x0404, GL_BACK = 0x0405, GL_FRONT_AND_BACK = 0x0408, GL_CW = 0x0900, GL_CCW = 0x0901,
+	GL_CULL_FACE = 0x0B44, GL_DEPTH_TEST = 0x0B71, GL_STENCIL_TEST = 0x0B90, GL_DITHER = 0x0BD0, GL_BLEND = 0x0BE2, GL_SCISSOR_TEST = 0x0C11,
+	GL_POLYGON_OFFSET_FILL = 0x8037,
+	GL_BYTE = 0x1400, GL_UNSIGNED_BYTE = 0x1401, GL_SHORT = 0x1402, GL_UNSIGNED_SHORT = 0x1403, GL_INT = 0x1404, GL_UNSIGNED_INT = 0x1405,
+	GL_FLOAT = 0x1406, GL_HALF_FLOAT = 0x140B, GL_UNSIGNED_SHORT_5_6_5 = 0x8363, GL_UNSIGNED_INT_24_8 = 0x84FA,
+	GL_FLOAT_32_UNSIGNED_INT_24_8_REV = 0x8DAD,
+	GL_DEPTH_COMPONENT = 0x1902, GL_RED = 0x1903, GL_RGB = 0x1907, GL_RGBA = 0x1908, GL_BGRA = 0x80E1, GL_DEPTH_STENCIL = 0x84F9,
+	GL_RED_INTEGER = 0x8D94, GL_RGBA_INTEGER = 0x8D99,
+	GL_RGBA8 = 0x8058, GL_RGB565 = 0x8D62, GL_R8 = 0x8229, GL_R16UI = 0x8234, GL_R32UI = 0x8236, GL_R32F = 0x822E, GL_RGBA16F = 0x881A,
+	GL_DEPTH_COMPONENT24 = 0x81A6, GL_DEPTH_COMPONENT32F = 0x8CAC, GL_DEPTH24_STENCIL8 = 0x88F0, GL_DEPTH32F_STENCIL8 = 0x8CAD,
+	GL_TEXTURE_2D = 0x0DE1, GL_TEXTURE0 = 0x84C0, GL_TEXTURE_MAG_FILTER = 0x2800, GL_TEXTURE_MIN_FILTER = 0x2801,
+	GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_NEAREST = 0x2600, GL_LINEAR = 0x2601, GL_REPEAT = 0x2901,
+	GL_CLAMP_TO_EDGE = 0x812F, GL_MIRRORED_REPEAT = 0x8370, GL_TEXTURE_MAX_LEVEL = 0x813D,
+	GL_UNPACK_ROW_LENGTH = 0x0CF2, GL_UNPACK_ALIGNMENT = 0x0CF5, GL_PACK_ROW_LENGTH = 0x0D02, GL_PACK_ALIGNMENT = 0x0D05,
+	GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_PIXEL_PACK_BUFFER = 0x88EB, GL_PIXEL_UNPACK_BUFFER = 0x88EC,
+	GL_COPY_READ_BUFFER = 0x8F36, GL_COPY_WRITE_BUFFER = 0x8F37, GL_UNIFORM_BUFFER = 0x8A11, GL_SHADER_STORAGE_BUFFER = 0x90D2,
+	GL_STREAM_DRAW = 0x88E0, GL_STREAM_READ = 0x88E1, GL_STATIC_DRAW = 0x88E4, GL_DYNAMIC_DRAW = 0x88E8,
+	GL_MAP_READ_BIT = 0x0001, GL_MAP_WRITE_BIT = 0x0002, GL_MAP_PERSISTENT_BIT = 0x0040, GL_MAP_COHERENT_BIT = 0x0080,
+	GL_DYNAMIC_STORAGE_BIT = 0x0100,
+	GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT = 0x8A34, GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT = 0x90DF,
+	GL_FRAMEBUFFER = 0x8D40, GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_RENDERBUFFER = 0x8D41,
+	GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A, GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
+	GL_COLOR = 0x1800, GL_DEPTH = 0x1801, GL_STENCIL = 0x1802,
+	GL_DEPTH_BUFFER_BIT = 0x0100, GL_STENCIL_BUFFER_BIT = 0x0400, GL_COLOR_BUFFER_BIT = 0x4000,
+	GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPUTE_SHADER = 0x91B9, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
+	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, GL_SYNC_FLUSH_COMMANDS_BIT = 0x0001, GL_WAIT_FAILED = 0x911D,
+	GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02, GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
+	GL_MAJOR_VERSION = 0x821B, GL_MINOR_VERSION = 0x821C, GL_MAX_TEXTURE_SIZE = 0x0D33, GL_MAX_SAMPLES = 0x8D57,
+	GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS = 0x90DA,
+	GL_READ_WRITE = 0x88BA,
+	GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242, GL_DEBUG_TYPE_ERROR = 0x824C, GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B,
+};
+#define GL_INVALID_INDEX 0xFFFFFFFFu
+#define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
+#define GL_ALL_BARRIER_BITS 0xFFFFFFFFu
+
+// The GL functions gfx calls, as return type, name and parameters. GLES 3.0 and GL 3.3 core have them all.
+#define GGL_FUNCTIONS(X)                                                                                                       \
+	X(GLenum, GetError, (void))                                                                                                \
+	X(const unsigned char*, GetString, (GLenum name))                                                                          \
+	X(void, GetIntegerv, (GLenum name, GLint* data))                                                                           \
+	X(const unsigned char*, GetStringi, (GLenum name, GLuint index))                                                           \
+	X(void, Enable, (GLenum cap))                                                                                              \
+	X(void, Disable, (GLenum cap))                                                                                             \
+	X(void, Flush, (void))                                                                                                     \
+	X(void, Finish, (void))                                                                                                    \
+	X(void, GenBuffers, (GLsizei n, GLuint* buffers))                                                                          \
+	X(void, DeleteBuffers, (GLsizei n, const GLuint* buffers))                                                                 \
+	X(void, BindBuffer, (GLenum target, GLuint buffer))                                                                        \
+	X(void, BindBufferRange, (GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size))                  \
+	X(void, BufferData, (GLenum target, GLsizeiptr size, const void* data, GLenum usage))                                     \
+	X(void, BufferSubData, (GLenum target, GLintptr offset, GLsizeiptr size, const void* data))                               \
+	X(void, CopyBufferSubData, (GLenum from, GLenum to, GLintptr fromOffset, GLintptr toOffset, GLsizeiptr size))             \
+	X(void*, MapBufferRange, (GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access))                          \
+	X(GLboolean, UnmapBuffer, (GLenum target))                                                                                 \
+	X(void, GenTextures, (GLsizei n, GLuint* textures))                                                                        \
+	X(void, DeleteTextures, (GLsizei n, const GLuint* textures))                                                               \
+	X(void, BindTexture, (GLenum target, GLuint texture))                                                                      \
+	X(void, ActiveTexture, (GLenum unit))                                                                                      \
+	X(void, TexImage2D, (GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void* pixels)) \
+	X(void, TexSubImage2D, (GLenum target, GLint level, GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, const void* pixels)) \
+	X(void, TexParameteri, (GLenum target, GLenum name, GLint value))                                                          \
+	X(void, PixelStorei, (GLenum name, GLint value))                                                                           \
+	X(void, GenSamplers, (GLsizei n, GLuint* samplers))                                                                        \
+	X(void, DeleteSamplers, (GLsizei n, const GLuint* samplers))                                                               \
+	X(void, BindSampler, (GLuint unit, GLuint sampler))                                                                        \
+	X(void, SamplerParameteri, (GLuint sampler, GLenum name, GLint value))                                                     \
+	X(void, GenRenderbuffers, (GLsizei n, GLuint* renderbuffers))                                                              \
+	X(void, DeleteRenderbuffers, (GLsizei n, const GLuint* renderbuffers))                                                     \
+	X(void, BindRenderbuffer, (GLenum target, GLuint renderbuffer))                                                            \
+	X(void, RenderbufferStorageMultisample, (GLenum target, GLsizei samples, GLenum format, GLsizei width, GLsizei height))   \
+	X(void, GenFramebuffers, (GLsizei n, GLuint* framebuffers))                                                                \
+	X(void, DeleteFramebuffers, (GLsizei n, const GLuint* framebuffers))                                                       \
+	X(void, BindFramebuffer, (GLenum target, GLuint framebuffer))                                                              \
+	X(void, FramebufferTexture2D, (GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level))          \
+	X(void, FramebufferRenderbuffer, (GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer))      \
+	X(GLenum, CheckFramebufferStatus, (GLenum target))                                                                         \
+	X(void, DrawBuffers, (GLsizei n, const GLenum* buffers))                                                                   \
+	X(void, ReadBuffer, (GLenum source))                                                                                       \
+	X(void, BlitFramebuffer, (GLint x0, GLint y0, GLint x1, GLint y1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter)) \
+	X(void, ClearBufferfv, (GLenum buffer, GLint drawbuffer, const GLfloat* value))                                            \
+	X(void, ClearBufferuiv, (GLenum buffer, GLint drawbuffer, const GLuint* value))                                            \
+	X(void, ClearBufferfi, (GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil))                                   \
+	X(void, ReadPixels, (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels))           \
+	X(GLuint, CreateShader, (GLenum type))                                                                                     \
+	X(void, ShaderSource, (GLuint shader, GLsizei count, const GLchar* const* strings, const GLint* lengths))                  \
+	X(void, CompileShader, (GLuint shader))                                                                                    \
+	X(void, GetShaderiv, (GLuint shader, GLenum name, GLint* value))                                                           \
+	X(void, GetShaderInfoLog, (GLuint shader, GLsizei size, GLsizei* length, GLchar* log))                                    \
+	X(void, DeleteShader, (GLuint shader))                                                                                     \
+	X(GLuint, CreateProgram, (void))                                                                                           \
+	X(void, AttachShader, (GLuint program, GLuint shader))                                                                     \
+	X(void, LinkProgram, (GLuint program))                                                                                     \
+	X(void, GetProgramiv, (GLuint program, GLenum name, GLint* value))                                                         \
+	X(void, GetProgramInfoLog, (GLuint program, GLsizei size, GLsizei* length, GLchar* log))                                  \
+	X(void, DeleteProgram, (GLuint program))                                                                                   \
+	X(void, UseProgram, (GLuint program))                                                                                      \
+	X(GLint, GetUniformLocation, (GLuint program, const GLchar* name))                                                         \
+	X(void, Uniform1i, (GLint location, GLint value))                                                                          \
+	X(GLuint, GetUniformBlockIndex, (GLuint program, const GLchar* name))                                                      \
+	X(void, UniformBlockBinding, (GLuint program, GLuint block, GLuint binding))                                               \
+	X(void, GenVertexArrays, (GLsizei n, GLuint* arrays))                                                                      \
+	X(void, DeleteVertexArrays, (GLsizei n, const GLuint* arrays))                                                             \
+	X(void, BindVertexArray, (GLuint array))                                                                                   \
+	X(void, VertexAttribPointer, (GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void* pointer)) \
+	X(void, VertexAttribIPointer, (GLuint index, GLint size, GLenum type, GLsizei stride, const void* pointer))               \
+	X(void, EnableVertexAttribArray, (GLuint index))                                                                           \
+	X(void, DisableVertexAttribArray, (GLuint index))                                                                          \
+	X(void, DrawArrays, (GLenum mode, GLint first, GLsizei count))                                                             \
+	X(void, DrawElements, (GLenum mode, GLsizei count, GLenum type, const void* indices))                                      \
+	X(void, BlendFuncSeparate, (GLenum colorSrc, GLenum colorDst, GLenum alphaSrc, GLenum alphaDst))                           \
+	X(void, BlendEquationSeparate, (GLenum color, GLenum alpha))                                                               \
+	X(void, BlendColor, (GLfloat r, GLfloat g, GLfloat b, GLfloat a))                                                          \
+	X(void, ColorMask, (GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                                   \
+	X(void, DepthMask, (GLboolean flag))                                                                                       \
+	X(void, DepthFunc, (GLenum func))                                                                                          \
+	X(void, StencilFunc, (GLenum func, GLint reference, GLuint mask))                                                          \
+	X(void, StencilOp, (GLenum fail, GLenum depthFail, GLenum pass))                                                           \
+	X(void, StencilMask, (GLuint mask))                                                                                        \
+	X(void, CullFace, (GLenum mode))                                                                                           \
+	X(void, FrontFace, (GLenum mode))                                                                                          \
+	X(void, PolygonOffset, (GLfloat factor, GLfloat units))                                                                    \
+	X(void, Viewport, (GLint x, GLint y, GLsizei width, GLsizei height))                                                       \
+	X(void, Scissor, (GLint x, GLint y, GLsizei width, GLsizei height))                                                        \
+	X(GLsync, FenceSync, (GLenum condition, GLbitfield flags))                                                                 \
+	X(GLenum, ClientWaitSync, (GLsync sync, GLbitfield flags, GLuint64 timeout))                                               \
+	X(void, DeleteSync, (GLsync sync))
+// The functions a context may lack: storage and compute (GLES 3.1, GL 4.3), texture storage (GL 4.2) and
+// framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
+// mapping (GL 4.4, EXT_buffer_storage) and KHR_debug.
+#define GGL_OPTIONAL(X)                                                                                                        \
+	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
+	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
+	X(void, BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format)) \
+	X(void, TexStorage2D, (GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height))                      \
+	X(void, InvalidateFramebuffer, (GLenum target, GLsizei count, const GLenum* attachments))                                 \
+	X(void, DrawElementsBaseVertex, (GLenum mode, GLsizei count, GLenum type, const void* indices, GLint base))                \
+	X(void, BufferStorage, (GLenum target, GLsizeiptr size, const void* data, GLbitfield flags))                              \
+	X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* user))
+
+struct GglFunctions {
+#define GGL_POINTER(ret, name, params) ret(*name) params;
+	GGL_FUNCTIONS(GGL_POINTER)
+	GGL_OPTIONAL(GGL_POINTER)
+#undef GGL_POINTER
+};
+
+enum {
+	// The turns in flight, the smallest stream block, the binding point of the push constants' uniform
+	// block, and how many framebuffers are kept for passes.
+	GGL_TURNS = 3,
+	GGL_STREAM_MIN = 256 * 1024,
+	GGL_STREAM_QUIET = 120,
+	GGL_PUSH_BINDING = GFX_BINDINGS_MAX,
+	GGL_FRAMEBUFFERS = 16,
+};
+
+#define GGL_LINK(list, item)       \
+	do {                           \
+		(item)->prev = NULL;       \
+		(item)->next = (list);     \
+		if (list) {                \
+			(list)->prev = (item); \
+		}                          \
+		(list) = (item);           \
+	} while (0)
+#define GGL_UNLINK(list, item)                 \
+	do {                                       \
+		if ((item)->prev) {                    \
+			(item)->prev->next = (item)->next; \
+		} else {                               \
+			(list) = (item)->next;             \
+		}                                      \
+		if ((item)->next) {                    \
+			(item)->next->prev = (item)->prev; \
+		}                                      \
+	} while (0)
+
+struct GglBuf {
+	GLuint name;
+	size_t size;
+	unsigned usage;
+	enum GfxMemory memory;
+	// A shared buffer's memory: either persistently mapped, or the CPU's own memory, sent before each use.
+	void* mapped;
+	bool persistent;
+	// For a stream block: the bytes the CPU has written, and how many of them have gone to GL.
+	bool stream;
+	uint8_t* bytes;
+	size_t used, sent;
+	struct GglBuf *prev, *next;
+};
+
+struct GglTex {
+	GLuint name, renderbuffer;
+	int width, height, samples;
+	enum GfxFormat format;
+	unsigned usage;
+	// A framebuffer with only this texture attached, for copies, clears and readbacks.
+	GLuint framebuffer;
+	struct GglTex *prev, *next;
+};
+
+// A program linked for one set of specialization constants.
+struct GglLinked {
+	uint32_t specs[GFX_SPECS_MAX];
+	GLuint name;
+};
+
+struct GglProg {
+	bool compute;
+	// The GLSL of its shaders: vertex and fragment, or compute alone.
+	const struct ArmulatorsGlsl* glsl[2];
+	enum GfxBindingType bindings[GFX_BINDINGS_MAX];
+	int constantBytes, specs;
+	// From its layout: whether it has push constants, and each specialization constant's type ('u', 'i',
+	// 'b', 'f').
+	bool push;
+	char specTypes[GFX_SPECS_MAX];
+	char name[64];
+	struct GglLinked* linked;
+	int linkedCount;
+	struct GglProg *prev, *next;
+};
+
+struct GglReadback {
+	GLuint pack;
+	size_t size, got;
+	uint8_t* data;
+	GLsync fence;
+	// How the data came back, for turning it into the texture's bytes: the texture's format, the pixel
+	// count, and whether it's a buffer's bytes that are used as they are.
+	enum GfxFormat format;
+	int pixels;
+	bool fromBuffer, ready;
+	struct GglReadback *prev, *next;
+};
+
+struct GglFramebuffer {
+	GLuint name;
+	struct GglTex* colors[GFX_TARGETS_MAX];
+	struct GglTex* depth;
+	unsigned used;
+};
+
+struct GglTurn {
+	struct GglBuf** blocks;
+	int blockCount, current;
+	GLsync fence;
+	// How many turns in a row it used less than a quarter of its blocks' room. At GGL_STREAM_QUIET the blocks
+	// are freed.
+	int quiet;
+};
+
+struct GglDev {
+	GfxDevice base;
+	struct GglFunctions gl;
+	struct GfxGlOptions options;
+	bool es, compute, baseVertex, bufferStorage;
+	int version;
+	GLint uniformAlign, storageAlign;
+	int debugErrors;
+	size_t used;
+
+	struct GglBuf* buffers;
+	struct GglTex* textures;
+	struct GglProg* programs;
+	struct GglReadback* readbacks;
+	struct GglFramebuffer framebuffers[GGL_FRAMEBUFFERS];
+	unsigned framebufferUse;
+	GLuint samplers[2][3][3];
+	GLuint vertexArray;
+
+	struct GglTurn turns[GGL_TURNS];
+	int turn;
+
+	// The open pass: its framebuffer, size and targets.
+	bool passOpen;
+	GLuint passFramebuffer;
+	int passWidth, passHeight;
+	struct GfxPass pass;
+
+	// What the next draws use.
+	struct GglProg* program;
+	struct GfxState state;
+	uint8_t constants[GFX_CONSTANTS_MAX];
+	struct {
+		GfxRef ref;
+		size_t size;
+		struct GglTex* texture;
+		struct GfxSampler sampler;
+	} slots[GFX_BINDINGS_MAX];
+	GfxRef vertices, indices;
+	bool wideIndices;
+	float blendColor[4];
+	int stencilReference;
+	float depthBias[2];
+	GLint viewport[4], scissor[4];
+	unsigned enabledAttributes;
+	// The fixed state GL has, so it's only set again when it changes. appliedValid goes false after a clear
+	// or copy changes the masks or scissor. Also the program GL is using, and where the push constants are
+	// in the stream once they've been sent.
+	struct GfxState applied;
+	bool appliedValid;
+	GLuint usedProgram;
+	GfxRef pushRef;
+	bool pushSent;
+
+	struct GglTex* screen;
+};
+
+#define GGL(device) ((struct GglDev*) (device))
+#define GGL_BUF(buffer) ((struct GglBuf*) (buffer))
+#define GGL_TEX(texture) ((struct GglTex*) (texture))
+
+// A format as GL has it: the internal format, and the format and type its pixels are uploaded as. BGRA8
+// goes up as RGBA after red and blue are swapped, since GLES has no format for it.
+struct GglFormat {
+	GLenum internal, format, type;
+	bool integer;
+};
+struct GglFormat gglFormat(enum GfxFormat format);
+
+// device.c
+bool gglHas(struct GglDev* d, const char* extension);
+// resources.c
+void gglSync(struct GglDev* d);
+void gglTurnsFree(struct GglDev* d);
+void gglTextureFree(struct GglDev* d, struct GglTex* t);
+void gglBufferFree(struct GglDev* d, struct GglBuf* b);
+void gglReadbackFree(struct GglDev* d, struct GglReadback* r);
+GLuint gglTextureFramebuffer(struct GglDev* d, struct GglTex* t);
+void gglSendShared(struct GglDev* d, struct GglBuf* b);
+struct GfxMemoryUse gglMemoryUse(GfxDevice* device);
+GfxBuffer* gglCreateBuffer(GfxDevice* device, const struct GfxBufferInfo* info);
+void gglDestroyBuffer(GfxDevice* device, GfxBuffer* buffer);
+void* gglMapBuffer(GfxDevice* device, GfxBuffer* buffer);
+void gglUpdateBuffer(GfxDevice* device, GfxBuffer* buffer, size_t offset, const void* data, size_t size);
+void* gglStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref);
+void gglCopyBuffer(GfxDevice* device, GfxRef to, GfxRef from, size_t size);
+GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* info);
+void gglDestroyTexture(GfxDevice* device, GfxTexture* texture);
+void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch);
+void gglCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height);
+void gglBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter);
+void gglClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]);
+GfxReadback* gglCreateReadback(GfxDevice* device, size_t size);
+void gglDestroyReadback(GfxDevice* device, GfxReadback* readback);
+void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* texture, int x, int y, int width, int height);
+void gglReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t size);
+const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback);
+void gglFlush(GfxDevice* device);
+void gglFinish(GfxDevice* device);
+// commands.c
+void gglProgramFree(struct GglDev* d, struct GglProg* p);
+void gglPassRestore(struct GglDev* d);
+void gglFramebuffersForget(struct GglDev* d, struct GglTex* t);
+void gglFramebuffersFree(struct GglDev* d);
+GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info);
+void gglDestroyProgram(GfxDevice* device, GfxProgram* program);
+void gglPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
+void gglBeginPass(GfxDevice* device, const struct GfxPass* pass);
+void gglEndPass(GfxDevice* device);
+void gglViewport(GfxDevice* device, float x, float y, float width, float height);
+void gglScissor(GfxDevice* device, int x, int y, int width, int height);
+void gglBlendColor(GfxDevice* device, const float color[4]);
+void gglStencilReference(GfxDevice* device, int reference);
+void gglDepthBias(GfxDevice* device, float constant, float slope);
+void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int height, const float value[4]);
+void gglUse(GfxDevice* device, GfxProgram* program, const struct GfxState* state);
+void gglConstants(GfxDevice* device, const void* data, int size);
+void gglBindBuffer(GfxDevice* device, int binding, GfxRef ref, size_t size);
+void gglBindTexture(GfxDevice* device, int binding, GfxTexture* texture, struct GfxSampler sampler);
+void gglBindStorageTexture(GfxDevice* device, int binding, GfxTexture* texture);
+void gglBindVertices(GfxDevice* device, GfxRef ref);
+void gglBindIndices(GfxDevice* device, GfxRef ref, bool wide);
+void gglDraw(GfxDevice* device, int vertices, int first);
+void gglDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset);
+void gglDispatch(GfxDevice* device, int x, int y, int z);

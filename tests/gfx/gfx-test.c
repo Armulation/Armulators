@@ -9,7 +9,13 @@
 // runs and of a libretro frontend's device, made with gfx's negotiation, that the picture is handed to.
 // Any message from gfx also fails the test.
 
+#include "gfx-gl.h"
 #include "gfx-vulkan.h"
+
+#ifdef GFX_TEST_GL
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#endif
 
 #include "color.frag.h"
 #include "color.vert.h"
@@ -61,13 +67,13 @@ struct Vertex {
 };
 
 static bool programs(GfxDevice* d, struct Programs* p) {
-	p->color = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = { color_vert, sizeof color_vert }, .fragment = { color_frag, sizeof color_frag },
+	p->color = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(color_vert), .fragment = GFX_CODE(color_frag),
 	                                                          .constantBytes = 4, .name = "color" });
-	p->textured = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = { screen_vert, sizeof screen_vert },
-	                                                             .fragment = { textured_frag, sizeof textured_frag },
+	p->textured = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(screen_vert),
+	                                                             .fragment = GFX_CODE(textured_frag),
 	                                                             .bindings = { [0] = GFX_BIND_TEXTURE, [1] = GFX_BIND_UNIFORM }, .specs = 1,
 	                                                             .name = "textured" });
-	p->fill = gfxCreateProgram(d, &(struct GfxProgramInfo) { .compute = { fill_comp, sizeof fill_comp }, .bindings = { [0] = GFX_BIND_STORAGE },
+	p->fill = gfxCreateProgram(d, &(struct GfxProgramInfo) { .compute = GFX_CODE(fill_comp), .bindings = { [0] = GFX_BIND_STORAGE },
 	                                                         .constantBytes = 4, .specs = 1, .name = "fill" });
 	return p->color && p->textured && p->fill;
 }
@@ -498,8 +504,8 @@ static void testPrepare(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 static void testDynamic(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	(void) p;
 	// A program of its own, so the pipelines counted are only this test's.
-	GfxProgram* program = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = { color_vert, sizeof color_vert },
-	                                                                     .fragment = { color_frag, sizeof color_frag }, .constantBytes = 4,
+	GfxProgram* program = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(color_vert),
+	                                                                     .fragment = GFX_CODE(color_frag), .constantBytes = 4,
 	                                                                     .name = "dynamic" });
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
 	GfxTexture* z = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, 1 });
@@ -617,6 +623,68 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 		++failures;
 	}
 }
+
+// ---- The same on GL, in an EGL context of its own with no window (Mesa's surfaceless platform)
+
+#ifdef GFX_TEST_GL
+static void* glFunction(const char* name) {
+	return (void*) eglGetProcAddress(name);
+}
+
+static void runGl(const char* name, bool es) {
+	config = name;
+	EGLDisplay const display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
+	EGLint major = 0, minor = 0;
+	CHECK(display != EGL_NO_DISPLAY && eglInitialize(display, &major, &minor), "no EGL display (%#x)", eglGetError());
+	CHECK(eglBindAPI(es ? EGL_OPENGL_ES_API : EGL_OPENGL_API), "no %s in EGL", es ? "GLES" : "GL");
+	// Only desktop GL has a profile.
+	EGLint const attributes[] = { EGL_CONTEXT_MAJOR_VERSION, es ? 3 : 4, EGL_CONTEXT_MINOR_VERSION, es ? 2 : 5, EGL_CONTEXT_OPENGL_DEBUG, EGL_TRUE,
+		                          es ? EGL_NONE : EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
+	EGLContext const context = eglCreateContext(display, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, attributes);
+	CHECK(context != EGL_NO_CONTEXT && eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context), "no GL context (%#x)", eglGetError());
+	char error[256] = "";
+	GfxDevice* d = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glFunction, .log = logged, .debug = true }, error, sizeof error);
+	if (!d) {
+		fprintf(stderr, "[%s] no device: %s\n", config, error);
+		++failures;
+	} else {
+		bool contextEs;
+		int const version = gfxGlVersion(d, &contextEs);
+		printf("[%s] %s\n", config, gfxCaps(d)->renderer);
+		struct Programs p;
+		GfxReadback* r = gfxCreateReadback(d, W * H * 4);
+		if (programs(d, &p) && r) {
+			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
+				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testClearRect,
+				testCopies, testFrames, testMemory,
+			};
+			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
+				tests[i](d, &p, r);
+			}
+			// Compute needs GLES 3.1 or GL 4.3.
+			if (version >= (contextEs ? 31 : 43)) {
+				testCompute(d, &p, r);
+			}
+		} else {
+			fprintf(stderr, "[%s] no programs: %s\n", config, gfxError(d));
+			++failures;
+		}
+		gfxDestroyReadback(d, r);
+		gfxDestroyProgram(d, p.color);
+		gfxDestroyProgram(d, p.textured);
+		gfxDestroyProgram(d, p.fill);
+		int const errors = gfxGlErrors(d);
+		gfxDestroy(d);
+		if (errors) {
+			fprintf(stderr, "[%s] %d GL errors\n", config, errors);
+			++failures;
+		}
+	}
+	eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+	eglDestroyContext(display, context);
+	eglTerminate(display);
+}
+#endif
 
 // ---- Pipelines kept between runs
 
@@ -940,6 +1008,10 @@ int main(void) {
 	testSwapchain();
 	testLibretro();
 	testFrontend();
+#ifdef GFX_TEST_GL
+	runGl("GLES", true);
+	runGl("GL core", false);
+#endif
 	if (messages) {
 		fprintf(stderr, "%d messages from gfx\n", messages);
 	}
