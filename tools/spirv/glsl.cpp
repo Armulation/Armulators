@@ -1,0 +1,149 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
+
+// Turns a shader's SPIR-V into GLSL for gfx's GL backend with SPIRV-Cross (deps/SPIRV-Cross). The output
+// is GLSL ES 3.00 and desktop 3.30 core, or 3.10 and 4.30 for a shader that needs storage buffers,
+// images or compute.
+//
+// GL only reads binding numbers in the source from GLSL ES 3.10 and 4.20 on, so the SPIR-V's set 0
+// bindings get names instead, and the backend binds by name. A sampler at binding N is gfx_tN, a uniform
+// block is gfx_uN, and the push constants are the block gfx_push. Storage buffers and images keep their
+// binding in the source, since the versions that have them support it. Between stages, GLSL ES 3.00
+// matches by name what Vulkan matches by location, so each one is named gfx_io plus its location.
+// Clip-space depth runs from -1 to 1 as GL has it, and rows are ordered as on Vulkan, with row 0 the
+// picture's first. gfx's GL backend keeps that order by drawing the window upside down.
+//
+// layout lists what the backend binds, separated by ';': tN, uN, sN and iN (a texture, uniform block,
+// storage buffer or storage image at binding N), p (push constants), and cN followed by u, i, b or f (a
+// specialization constant's id and type: uint, int, bool or float), which the backend #defines as
+// SPIRV_CROSS_CONSTANT_ID_N.
+
+#include "spirv_glsl.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+using namespace spirv_cross;
+
+namespace {
+
+char* copy(const std::string& s) {
+	char* c = static_cast<char*>(std::malloc(s.size() + 1));
+	if (c) {
+		std::memcpy(c, s.c_str(), s.size() + 1);
+	}
+	return c;
+}
+
+// Returns the source for one dialect, and fills in layout when it's given.
+std::string translate(const uint32_t* words, size_t count, bool es, bool newer, std::string* layout) {
+	CompilerGLSL glsl(words, count);
+	ShaderResources const resources = glsl.get_shader_resources();
+	spv::ExecutionModel const stage = glsl.get_execution_model();
+	std::string items;
+	auto add = [&items](const std::string& item) {
+		items += (items.empty() ? "" : ";") + item;
+	};
+	for (const Resource& r : resources.sampled_images) {
+		uint32_t const binding = glsl.get_decoration(r.id, spv::DecorationBinding);
+		glsl.set_name(r.id, "gfx_t" + std::to_string(binding));
+		glsl.unset_decoration(r.id, spv::DecorationBinding);
+		add("t" + std::to_string(binding));
+	}
+	for (const Resource& r : resources.uniform_buffers) {
+		uint32_t const binding = glsl.get_decoration(r.id, spv::DecorationBinding);
+		glsl.set_name(r.base_type_id, "gfx_u" + std::to_string(binding));
+		glsl.unset_decoration(r.id, spv::DecorationBinding);
+		add("u" + std::to_string(binding));
+	}
+	for (const Resource& r : resources.storage_buffers) {
+		add("s" + std::to_string(glsl.get_decoration(r.id, spv::DecorationBinding)));
+	}
+	for (const Resource& r : resources.storage_images) {
+		add("i" + std::to_string(glsl.get_decoration(r.id, spv::DecorationBinding)));
+	}
+	for (const Resource& r : resources.push_constant_buffers) {
+		glsl.set_name(r.base_type_id, "gfx_push");
+		add("p");
+	}
+	for (const SpecializationConstant& c : glsl.get_specialization_constants()) {
+		SPIRType const& type = glsl.get_type(glsl.get_constant(c.id).constant_type);
+		char const kind = type.basetype == SPIRType::Boolean ? 'b' : type.basetype == SPIRType::Int ? 'i' : type.basetype == SPIRType::Float ? 'f' : 'u';
+		add("c" + std::to_string(c.constant_id) + kind);
+	}
+	if (stage == spv::ExecutionModelVertex) {
+		for (const Resource& r : resources.stage_outputs) {
+			glsl.set_name(r.id, "gfx_io" + std::to_string(glsl.get_decoration(r.id, spv::DecorationLocation)));
+		}
+	} else if (stage == spv::ExecutionModelFragment) {
+		for (const Resource& r : resources.stage_inputs) {
+			glsl.set_name(r.id, "gfx_io" + std::to_string(glsl.get_decoration(r.id, spv::DecorationLocation)));
+		}
+	}
+	CompilerGLSL::Options options;
+	options.es = es;
+	options.version = es ? (newer ? 310 : 300) : (newer ? 430 : 330);
+	options.enable_420pack_extension = false;
+	options.emit_push_constant_as_uniform_buffer = true;
+	options.vertex.fixup_clipspace = true;
+	options.vertex.flip_vert_y = false;
+	options.fragment.default_float_precision = CompilerGLSL::Options::Highp;
+	options.fragment.default_int_precision = CompilerGLSL::Options::Highp;
+	glsl.set_common_options(options);
+	std::string source = glsl.compile();
+	if (layout) {
+		*layout = items;
+	}
+	return source;
+}
+
+// Whether the shader needs GLSL ES 3.10 and GL 4.30, for storage buffers, images or compute.
+bool needsNewer(const uint32_t* words, size_t count) {
+	CompilerGLSL glsl(words, count);
+	ShaderResources const resources = glsl.get_shader_resources();
+	return !resources.storage_buffers.empty() || !resources.storage_images.empty() || glsl.get_execution_model() == spv::ExecutionModelGLCompute;
+}
+
+} // namespace
+
+extern "C" int spirvToGlsl(const uint32_t* words, size_t count, char** es, char** desktop, char** layout, char* error, size_t errorSize) {
+	*es = *desktop = *layout = nullptr;
+	// Use the older versions unless the shader needs the newer ones, or the older ones fail on it because it
+	// uses a feature they lack.
+	std::string why;
+	int first = 0;
+	try {
+		first = needsNewer(words, count);
+	} catch (const std::exception& e) {
+		std::snprintf(error, errorSize, "%s", e.what());
+		return 0;
+	}
+	for (int newer = first; newer < 2; ++newer) {
+		try {
+			std::string items;
+			std::string const esSource = translate(words, count, true, newer, &items);
+			std::string const desktopSource = translate(words, count, false, newer, nullptr);
+			*es = copy(esSource);
+			*desktop = copy(desktopSource);
+			*layout = copy(items);
+			if (!*es || !*desktop || !*layout) {
+				std::free(*es);
+				std::free(*desktop);
+				std::free(*layout);
+				*es = *desktop = *layout = nullptr;
+				std::snprintf(error, errorSize, "out of memory");
+				return 0;
+			}
+			return 1;
+		} catch (const std::exception& e) {
+			why = e.what();
+		}
+	}
+	std::snprintf(error, errorSize, "%s", why.c_str());
+	return 0;
+}

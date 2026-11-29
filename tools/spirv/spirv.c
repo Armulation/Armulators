@@ -4,24 +4,53 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
 // armulators-spirv, run by the build (cmake/spirv.cmake). It compiles a Vulkan GLSL shader to SPIR-V with
-// glslang and writes it as a C header for a renderer to build in.
+// glslang and writes it as a C header for a renderer to build in, along with the SPIR-V turned into GLSL
+// for GL (glsl.cpp).
 //
 //   armulators-spirv [-D name[=value]]... [-I folder]... [--vulkan 1.0|1.1|1.2|1.3] shader header array
 //
 // The shader's extension gives its stage: .vert, .frag, .comp, .geom, .tesc or .tese. The header holds
 // static const uint32_t array[], the SPIR-V for the lowest Vulkan version given (1.0 and SPIR-V 1.0
-// unless --vulkan says otherwise). #include needs GL_GOOGLE_include_directive. "name" is looked for next
-// to the file including it and then in the -I folders, and <name> only in the -I folders. Errors give the
-// file and line the way a C compiler does (shader:12: error: ...), and leave no header.
+// unless --vulkan says otherwise), and static const struct ArmulatorsGlsl array_glsl with the GLSL for
+// GL: GLSL ES and desktop sources, and the layout GL binds by name (glsl.cpp). When the shader can't be
+// GLSL because it uses a Vulkan-only feature, there are no sources, the layout says why, and the build
+// still goes on. #include needs GL_GOOGLE_include_directive. "name" is looked for next to the file
+// including it and then in the -I folders, and <name> only in the -I folders. Errors give the file and
+// line the way a C compiler does (shader:12: error: ...), and leave no header.
 
 #include <glslang/Include/glslang_c_interface.h>
 #include <glslang/Public/resource_limits_c.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { FOLDERS_MAX = 16, PATH_SIZE = 4096 };
+
+// Defined in glsl.cpp.
+int spirvToGlsl(const uint32_t* words, size_t count, char** es, char** desktop, char** layout, char* error, size_t errorSize);
+
+// Writes text as a C string, one literal per line, or NULL for NULL.
+static void writeString(FILE* out, const char* text) {
+	if (!text) {
+		fputs("NULL", out);
+		return;
+	}
+	fputc('"', out);
+	for (const char* c = text; *c; c++) {
+		if (*c == '\n') {
+			fputs(c[1] ? "\\n\"\n\t\"" : "\\n", out);
+		} else if (*c == '"' || *c == '\\') {
+			fprintf(out, "\\%c", *c);
+		} else if (*c == '\t') {
+			fputs("\\t", out);
+		} else {
+			fputc(*c, out);
+		}
+	}
+	fputc('"', out);
+}
 
 static const char* shaderPath;
 static const char* folders[FOLDERS_MAX];
@@ -335,6 +364,30 @@ int main(int argc, char** argv) {
 			fprintf(out, "%s0x%08x,%s", w % 8 ? "" : "\t", code[w], w % 8 == 7 || w + 1 == words ? "\n" : " ");
 		}
 		fputs("};\n", out);
+		char *es = NULL, *desktop = NULL, *layout = NULL, why[512] = "";
+		if (!spirvToGlsl((const uint32_t*) code, words, &es, &desktop, &layout, why, sizeof why)) {
+			// Put the reason in place of the layout as "error: ...", for gfx's GL backend to report.
+			size_t const length = strlen(why) + 8;
+			layout = malloc(length);
+			if (layout) {
+				snprintf(layout, length, "error: %s", why);
+			}
+		}
+		fputs("\n#include <stddef.h>\n\n#ifndef ARMULATORS_GLSL_DEFINED\n#define ARMULATORS_GLSL_DEFINED\n"
+			"// A shader's GLSL for GL (gfx's GL backend), made from its SPIR-V by SPIRV-Cross: GLSL ES, desktop GLSL,\n"
+			"// and what of its layout GL binds by name (tools/spirv/glsl.cpp has how); no sources, and why in\n"
+			"// layout, for a shader that can't be GLSL.\n"
+			"struct ArmulatorsGlsl {\n\tconst char* es;\n\tconst char* desktop;\n\tconst char* layout;\n};\n#endif\n\n", out);
+		fprintf(out, "static const struct ArmulatorsGlsl %s_glsl = {\n\t", array);
+		writeString(out, es);
+		fputs(",\n\t", out);
+		writeString(out, desktop);
+		fputs(",\n\t", out);
+		writeString(out, layout);
+		fputs(",\n};\n", out);
+		free(es);
+		free(desktop);
+		free(layout);
 		int failed = ferror(out);
 		failed |= fclose(out);
 		if (failed || rename(temporary, headerPath)) {

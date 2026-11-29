@@ -18,6 +18,15 @@
 
 include(${CMAKE_CURRENT_LIST_DIR}/glslang.cmake)
 set(ARMULATORS_SPIRV_SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../tools/spirv CACHE INTERNAL "")
+# SPIRV-Cross's GLSL backend turns each shader's SPIR-V into GLSL for gfx's GL backend.
+set(ARMULATORS_SPIRV_CROSS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps/SPIRV-Cross CACHE PATH "SPIRV-Cross's source")
+
+# Sets OUT to armulators-spirv's sources: its own, plus SPIRV-Cross's parser and GLSL backend.
+function(armulators_spirv_sources OUT)
+	set(cross ${ARMULATORS_SPIRV_CROSS_DIR})
+	set(${OUT} ${ARMULATORS_SPIRV_SOURCE_DIR}/spirv.c ${ARMULATORS_SPIRV_SOURCE_DIR}/glsl.cpp ${cross}/spirv_cross.cpp
+		${cross}/spirv_parser.cpp ${cross}/spirv_cross_parsed_ir.cpp ${cross}/spirv_cfg.cpp ${cross}/spirv_glsl.cpp PARENT_SCOPE)
+endfunction()
 set(ARMULATORS_SPIRV_TOOL "" CACHE FILEPATH "armulators-spirv built for this machine, used in place of building it")
 
 # Sets COMMAND to the command that runs armulators-spirv, and DEPENDS to what running it has to wait for.
@@ -28,9 +37,11 @@ function(armulators_spirv_tool COMMAND DEPENDS)
 	elseif(NOT CMAKE_CROSSCOMPILING AND CMAKE_CXX_COMPILER_LOADED)
 		if(NOT TARGET armulators-spirv)
 			armulators_glslang()
-			add_executable(armulators-spirv ${ARMULATORS_SPIRV_SOURCE_DIR}/spirv.c)
+			armulators_spirv_sources(sources)
+			add_executable(armulators-spirv ${sources})
+			target_include_directories(armulators-spirv PRIVATE ${ARMULATORS_SPIRV_CROSS_DIR})
 			target_link_libraries(armulators-spirv armulators-glslang)
-			set_target_properties(armulators-spirv PROPERTIES C_STANDARD 11 LINKER_LANGUAGE CXX EXCLUDE_FROM_ALL ON)
+			set_target_properties(armulators-spirv PROPERTIES C_STANDARD 11 CXX_STANDARD 11 LINKER_LANGUAGE CXX EXCLUDE_FROM_ALL ON)
 		endif()
 		set(${COMMAND} armulators-spirv PARENT_SCOPE)
 		set(${DEPENDS} armulators-spirv PARENT_SCOPE)
@@ -46,7 +57,8 @@ function(armulators_spirv_tool COMMAND DEPENDS)
 				BINARY_DIR ${dir}
 				CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env --unset=CC --unset=CXX --unset=CFLAGS --unset=CXXFLAGS --unset=LDFLAGS
 					${CMAKE_COMMAND} -G ${CMAKE_GENERATOR} -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
-					-DCMAKE_BUILD_TYPE=Release -DARMULATORS_GLSLANG_DIR=${ARMULATORS_GLSLANG_DIR} ${ARMULATORS_SPIRV_SOURCE_DIR}
+					-DCMAKE_BUILD_TYPE=Release -DARMULATORS_GLSLANG_DIR=${ARMULATORS_GLSLANG_DIR}
+					-DARMULATORS_SPIRV_CROSS_DIR=${ARMULATORS_SPIRV_CROSS_DIR} ${ARMULATORS_SPIRV_SOURCE_DIR}
 				BUILD_COMMAND ${CMAKE_COMMAND} --build . --target armulators-spirv
 				INSTALL_COMMAND ""
 				BUILD_BYPRODUCTS ${tool})
