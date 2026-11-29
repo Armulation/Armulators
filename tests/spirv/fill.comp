@@ -1,0 +1,11 @@
+#version 450
+// Each invocation marks its own word. The workgroup size is WIDTH by HEIGHT, both set with -D.
+layout(local_size_x = WIDTH, local_size_y = HEIGHT) in;
+layout(set = 0, binding = 0) buffer Words {
+	uint words[];
+};
+
+void main() {
+	uint row = gl_NumWorkGroups.x * WIDTH;
+	words[gl_GlobalInvocationID.y * row + gl_GlobalInvocationID.x] = 1u;
+}

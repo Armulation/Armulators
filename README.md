@@ -18,8 +18,22 @@ Code shared by armGBA, armN64 and armPSX.
   `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way.
+- `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
+  as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk` (GL's is to come): devices of
+  its own or a libretro frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and
+  pipelines made once for each state, fewer where the GPU has extended dynamic state. Made by
+  `armulators_gfx()` (`cmake/gfx.cmake`); `tests/gfx` draws with it on the machine's Vulkan, and
+  `gfx-alloc-bench` there times VMA against allocations of gfx's own on the device it runs on.
+- `cmake/vulkan.cmake`: what a Vulkan renderer builds with. `armulators-vulkan` has Vulkan's headers
+  (`deps/vulkan`) and libretro's Vulkan interface (`libretro/vulkan/libretro_vulkan.h`).
+  `armulators_spirv()` (`cmake/spirv.cmake`) compiles shaders to SPIR-V as the core builds, by
+  `tools/spirv`, into headers the renderer includes. `armulators_glslang()` (`cmake/glslang.cmake`)
+  makes `armulators-glslang`, glslang for a core that compiles shaders as it runs.
 - `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its
-  README).
+  README), glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`) and AMD's
+  Vulkan Memory Allocator 3.5.0 (`deps/vma`).
+- `tests/`: Armulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`
+  in `build`).
 
 An emulator takes it as a submodule and adds it with `add_subdirectory`:
 
@@ -55,7 +69,25 @@ writes run/presentation times and image dimensions. `--benchmark-paced` keeps no
 Its AppImages are built from the emulator's folder with `armulators/package/appimage/build.sh`, then
 `package.sh` beside it, and its APK with `armulators/package/android/build.sh`.
 
+A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Armulators (so not zlib):
+
+```cmake
+include(armulators/cmake/vulkan.cmake)
+target_link_libraries(renderer PRIVATE armulators-vulkan)
+armulators_spirv(renderer shaders/blit.vert shaders/blit.frag)    # #include "blit.frag.h"
+# and for shaders compiled as the core runs:
+enable_language(CXX)
+armulators_glslang()
+target_link_libraries(renderer PRIVATE armulators-glslang)
+```
+
+`armulators-spirv` is built for the machine building: in the same build when it's for that machine and
+has C++, otherwise as a build of its own with the machine's compilers (`tools/spirv`), or not at all
+when `ARMULATORS_SPIRV_TOOL` names one.
+
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
-(`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own headers),
-`app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font License 1.1,
-`LICENSES/OFL-1.1.txt`) and `deps/` (MIT and public domain, as each file states).
+(`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own
+headers), `app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font
+License 1.1, `LICENSES/OFL-1.1.txt`) and `deps/`: glslang under the licenses in `deps/glslang`, the
+Vulkan headers in `deps/vulkan` Apache-2.0 OR MIT, and the rest MIT and public domain, as each file
+states.

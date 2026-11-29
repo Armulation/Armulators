@@ -1,0 +1,19 @@
+# Tests for gfx, run on whatever Vulkan the machine has. That's Mesa's lavapipe if there's no GPU.
+enable_language(CXX)
+armulators_gfx()
+add_executable(gfx-test gfx-test.c)
+set_target_properties(gfx-test PROPERTIES C_STANDARD 11)
+target_compile_options(gfx-test PRIVATE -Wall -Wextra)
+target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../libretro)
+target_link_libraries(gfx-test armulators-gfx ${CMAKE_DL_LIBS})
+armulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp)
+add_test(NAME gfx COMMAND gfx-test)
+
+# gfx-alloc-bench (alloc-bench.c) compares VMA with gfx's own allocations. It's meant to be run on the target
+# device. ctest runs a short version so it keeps working.
+add_executable(gfx-alloc-bench alloc-bench.c)
+set_target_properties(gfx-alloc-bench PROPERTIES C_STANDARD 11)
+target_compile_options(gfx-alloc-bench PRIVATE -Wall -Wextra)
+target_include_directories(gfx-alloc-bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../deps/vma)
+target_link_libraries(gfx-alloc-bench armulators-gfx ${CMAKE_DL_LIBS})
+add_test(NAME gfx-alloc-bench COMMAND gfx-alloc-bench --quick)
