@@ -1134,6 +1134,7 @@ enum {
 	SET_STRETCH,
 	SET_FILTER,
 	SET_VSYNC,
+	SET_VIDEO_DRIVER,
 	SET_FPS,
 	SET_VOLUME,
 	SET_LATENCY,
@@ -1179,6 +1180,10 @@ static void changeSetting(int which, int delta) {
 	case SET_VSYNC:
 		settings.vsync = !settings.vsync;
 		recreateRenderer();
+		break;
+	case SET_VIDEO_DRIVER:
+		settings.videoDriver = wrap(settings.videoDriver, d, VIDEO_DRIVERS);
+		osd("Video Driver: as " APP_NAME " starts again");
 		break;
 	case SET_FPS:
 		settings.showFps = !settings.showFps;
@@ -1276,6 +1281,11 @@ static void videoMenu(void) {
 	helpFor("Fills the display. On a handheld it's on from the start.");
 	addValue("VSync", onOff(settings.vsync), changeSetting, SET_VSYNC);
 	helpFor("Shows each frame as the display refreshes, so the picture doesn't tear.");
+#ifdef APP_VULKAN
+	static const char* const drivers[VIDEO_DRIVERS] = { "Vulkan", "OpenGL (SDL)" };
+	addValue("Video Driver", drivers[settings.videoDriver], changeSetting, SET_VIDEO_DRIVER);
+	helpFor("What draws the picture and the menus: Vulkan, or SDL's renderer. As the app starts again.");
+#endif
 	addHeader("Picture");
 	addValue("Integer Scaling", onOff(settings.integerScale), changeSetting, SET_INTEGER);
 	helpFor("Scales by whole numbers only, so every pixel is the same size; leaves a border.");

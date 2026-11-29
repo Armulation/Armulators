@@ -70,6 +70,11 @@ enum Filter {
 	FILTERS,
 };
 
+// The Video Driver setting, used the next time the app starts. Vulkan is gfx's, in an app built with it
+// (APP_VULKAN), and falls back to SDL's renderer when the GPU has none. SDL's renderer uses OpenGL or
+// GLES.
+enum VideoDriver { VIDEO_VULKAN, VIDEO_SDL, VIDEO_DRIVERS };
+
 // The menus' accent colors.
 enum { ACCENTS = 8 };
 // The descriptor's accent color (APP_ACCENT), the default, as its number.
@@ -94,6 +99,7 @@ struct Settings {
 	bool stretch;
 	bool vsync;
 	int filter;
+	int videoDriver;
 	bool showFps;
 	int volume;
 	int latency;
@@ -218,7 +224,8 @@ struct App {
 	// The core's frame rate and sound rate (its av info): frames run at that rate, and the sound
 	// device is opened at the sound rate.
 	double frameRate, soundRate;
-	// The last picture, as the core gave it, for screenshots and recording.
+	// The last picture as the core gave it, for screenshots and recording. When the core drew it on the
+	// GPU and it's shown from there, it's stale until pictureRead reads it back.
 	uint8_t* picture;
 	size_t picturePitch;
 	// The game's texture scales smoothly (the Smooth filter), as it was made.
@@ -343,6 +350,11 @@ void hwRendererGoing(void);
 void hwRendererReady(void);
 // Download a hardware picture only when screenshots, states or recording need it.
 bool pictureRead(void);
+// hwEnvironment handles a Vulkan core's environment calls, for gfx's device or vulkan.c's. hwVulkan says
+// whether the core draws on the app's device. If it does, its frames' images are the picture
+// (drawVkCoreFrame) and are only read back when needed.
+bool hwEnvironment(unsigned command, void* data);
+bool hwVulkan(void);
 void setPadForPort(void);
 void swapPlayers(int a, int b);
 const char* playerPadName(int port);

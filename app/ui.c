@@ -10,6 +10,8 @@
 // change a value, Esc or B or a right-click goes back.
 
 #include "frontend.h"
+
+#include "draw.h"
 #include "ui.h"
 
 #include <ctype.h>
@@ -244,7 +246,7 @@ static void drawSyncArrow(int x, int y, float r, SDL_Color color) {
 	for (int k = 0; k < 3; ++k) {
 		index[n++] = head + k;
 	}
-	SDL_RenderGeometry(app.renderer, NULL, v, head + 3, index, n);
+	drawGeometry(v, head + 3, index, n);
 }
 
 void osdResync(void) {
@@ -256,19 +258,19 @@ void osdResync(void) {
 
 static struct {
 	int radius;
-	SDL_Texture* texture;
+	DrawImage* texture;
 } circles[CIRCLES];
 static int nextCircle;
 
 // After the renderer is made again: the textures went with the old one.
 // The picture of the state slot shown, kept until the slot, the game or the state changes.
-static SDL_Texture* thumbnail;
+static DrawImage* thumbnail;
 static char thumbnailPath[FILE_SIZE + 8];
 static int thumbnailSaves = -1, thumbnailWidth, thumbnailHeight;
 
 static void dropThumbnail(void) {
 	if (thumbnail) {
-		SDL_DestroyTexture(thumbnail);
+		drawImageFree(thumbnail);
 	}
 	thumbnail = NULL;
 	thumbnailPath[0] = '\0';
@@ -279,7 +281,7 @@ void uiRecreateTextures(void) {
 	dropThumbnail();
 	for (int i = 0; i < CIRCLES; ++i) {
 		if (circles[i].texture) {
-			SDL_DestroyTexture(circles[i].texture);
+			drawImageFree(circles[i].texture);
 		}
 		circles[i].texture = NULL;
 	}
@@ -292,7 +294,7 @@ bool uiInit(void) {
 }
 
 // A white circle of radius, its edge antialiased, as a texture to tint. The last few sizes are kept.
-static SDL_Texture* circle(int radius) {
+static DrawImage* circle(int radius) {
 	for (int i = 0; i < CIRCLES; ++i) {
 		if (circles[i].texture && circles[i].radius == radius) {
 			return circles[i].texture;
@@ -312,38 +314,34 @@ static SDL_Texture* circle(int radius) {
 	}
 	int const slot = nextCircle++ % CIRCLES;
 	if (circles[slot].texture) {
-		SDL_DestroyTexture(circles[slot].texture);
+		drawImageFree(circles[slot].texture);
 	}
 	circles[slot].radius = radius;
-	circles[slot].texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, size, size);
-	SDL_UpdateTexture(circles[slot].texture, NULL, pixels, size * 4);
-	SDL_SetTextureBlendMode(circles[slot].texture, SDL_BLENDMODE_BLEND);
+	circles[slot].texture = drawImageMake(size, size, DRAW_ARGB8888, DRAW_BLEND);
+	if (circles[slot].texture) {
+		drawImageUpload(circles[slot].texture, pixels, size * 4);
+	}
 	free(pixels);
 	return circles[slot].texture;
 }
 
 static void fillRect(int x, int y, int w, int h, SDL_Color color) {
-	SDL_SetRenderDrawBlendMode(app.renderer, SDL_BLENDMODE_BLEND);
-	SDL_SetRenderDrawColor(app.renderer, color.r, color.g, color.b, color.a);
-	SDL_Rect const r = { x, y, w, h };
-	SDL_RenderFillRect(app.renderer, &r);
+	drawFill((SDL_FRect) { (float) x, (float) y, (float) w, (float) h }, color);
 }
 
 // A plain rectangle if the circle can't be made.
 static void fillRounded(SDL_Rect r, int radius, SDL_Color color) {
 	radius = SDL_min(radius, SDL_min(r.w, r.h) / 2);
-	SDL_Texture* texture = radius > 0 ? circle(radius) : NULL;
+	DrawImage* texture = radius > 0 ? circle(radius) : NULL;
 	if (!texture) {
 		fillRect(r.x, r.y, r.w, r.h, color);
 		return;
 	}
-	SDL_SetTextureColorMod(texture, color.r, color.g, color.b);
-	SDL_SetTextureAlphaMod(texture, color.a);
 	for (int i = 0; i < 4; ++i) {
 		int const right = i & 1, bottom = i >> 1;
 		SDL_Rect const from = { right * radius, bottom * radius, radius, radius };
 		SDL_Rect const to = { right ? r.x + r.w - radius : r.x, bottom ? r.y + r.h - radius : r.y, radius, radius };
-		SDL_RenderCopy(app.renderer, texture, &from, &to);
+		drawImage(texture, &from, &to, color);
 	}
 	fillRect(r.x + radius, r.y, r.w - 2 * radius, r.h, color);
 	fillRect(r.x, r.y + radius, radius, r.h - 2 * radius, color);
@@ -1593,10 +1591,9 @@ static void drawThumbnail(int left, int right, int top, int bottom, int u) {
 		thumbnailSaves = statesSaved;
 		int w, h;
 		uint8_t* const rgb = stateExists(app.slot) ? readPng(path, &w, &h) : NULL;
-		thumbnail = rgb ? SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STATIC, w, h) : NULL;
+		thumbnail = rgb ? drawImageMake(w, h, DRAW_RGB24, DRAW_SMOOTH) : NULL;
 		if (thumbnail) {
-			SDL_UpdateTexture(thumbnail, NULL, rgb, w * 3);
-			SDL_SetTextureScaleMode(thumbnail, SDL_ScaleModeLinear);
+			drawImageUpload(thumbnail, rgb, w * 3);
 			thumbnailWidth = w;
 			thumbnailHeight = h;
 		}
@@ -1614,7 +1611,7 @@ static void drawThumbnail(int left, int right, int top, int bottom, int u) {
 	}
 	SDL_Rect const box = { right - w, top, w, h };
 	if (thumbnail) {
-		SDL_RenderCopy(app.renderer, thumbnail, NULL, &box);
+		drawImage(thumbnail, NULL, &box, (SDL_Color) { 255, 255, 255, 255 });
 		return;
 	}
 	fillBordered(box, u / 4, panelFill, edge, 1);
@@ -1634,9 +1631,9 @@ static bool drawPanning(enum FaceId face, int size, int x, int y, int room, SDL_
 	Uint32 const t = (SDL_GetTicks() - since) % (2 * wait + pan);
 	int const shift = t < wait ? 0 : t < wait + pan ? (int) ((t - wait) * (Uint32) over / pan) : over;
 	SDL_Rect const clip = { x, y - size / 2, room, size * 2 };
-	SDL_RenderSetClipRect(app.renderer, &clip);
+	drawClip(&clip);
 	textDraw(face, size, x - shift, y, color, text);
-	SDL_RenderSetClipRect(app.renderer, NULL);
+	drawClip(NULL);
 	return true;
 }
 
@@ -1882,7 +1879,7 @@ static void drawMenu(int width, int height, int u) {
 // The menus, or the keyboard, over the dimmed game; then the frame rate and messages over everything.
 void uiDraw(void) {
 	int width, height;
-	SDL_GetRendererOutputSize(app.renderer, &width, &height);
+	drawSize(&width, &height);
 	int const u = unitFor(width, height);
 	accent = accents[settings.accent].accent;
 	pillFill = accents[settings.accent].fill;
@@ -1973,7 +1970,7 @@ void uiDraw(void) {
 					{ { back, bottom }, white, { 0, 0 } },
 					{ { back + way * half, middle }, white, { 0, 0 } },
 				};
-				SDL_RenderGeometry(app.renderer, NULL, arrow, 3, NULL, 0);
+				drawGeometry(arrow, 3, NULL, 0);
 			}
 		}
 	}

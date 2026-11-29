@@ -8,6 +8,8 @@
 // from the menu.
 
 #include "frontend.h"
+
+#include "draw.h"
 #include "app-hooks.h"
 #include "patch.h"
 
@@ -453,7 +455,7 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
 	case ARMULATORS_ENVIRONMENT_VULKAN_SHARING:
-		return hwVulkanEnvironment(command, data);
+		return hwEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
 		return true;
 	case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
@@ -610,6 +612,21 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 		}
 		return;
 	}
+#ifdef APP_VULKAN
+	// If the core drew the frame with Vulkan on the app's device, its image is the picture. It's only read
+	// back when something needs it.
+	if (hwVulkan()) {
+		if (drawVkCoreFrame((int) width, (int) height)) {
+			pictureFormat(RETRO_PIXEL_FORMAT_XRGB8888);
+			app.gameWidth = (int) width, app.gameHeight = (int) height;
+			app.pictureStale = true;
+			if (recording() && pictureRead()) {
+				recordVideo(app.picture, width, height, app.picturePitch);
+			}
+		}
+		return;
+	}
+#endif
 	if (!recording() && !appHooks.pictureCame && !appHooks.pictureUpload && !appHooks.pictureDraw && hwCanPresent()) {
 		hwEnd();
 		pictureFormat(RETRO_PIXEL_FORMAT_XRGB8888);
@@ -635,7 +652,24 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 
 static void takePicture(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (app.hardwareTexture) { app.hardwareTexture = false; app.gameWidth = 0; }
-	if (!preparePicture(width, height, pitch)) return;
+	// On Vulkan, draw-vk.c owns the picture's texture.
+	bool const vulkan = drawVulkan();
+	if (vulkan) {
+		if (!app.picture || (int) width != app.gameWidth || (int) height != app.gameHeight || pitch != app.picturePitch) {
+			app.gameWidth = (int) width, app.gameHeight = (int) height;
+			free(app.picture);
+			app.picture = malloc(pitch * height);
+			app.picturePitch = app.picture ? pitch : 0;
+		}
+		if (!app.picture) return;
+	} else if (!preparePicture(width, height, pitch)) {
+		return;
+	}
+#ifdef APP_VULKAN
+	if (vulkan) {
+		drawVkPicture(data, (int) width, (int) height, (int) pitch, app.format == RETRO_PIXEL_FORMAT_XRGB8888);
+	} else
+#endif
 	if (!appHooks.pictureCame || !appHooks.pictureCame()) {
 		SDL_UpdateTexture(app.game, NULL, data, (int) pitch);
 	}
@@ -649,12 +683,28 @@ static void takePicture(const void* data, unsigned width, unsigned height, size_
 
 bool pictureRead(void) {
 	if (!app.pictureStale) return app.picture != NULL;
-	hwBegin();
-	const void* pixels = hwRead(app.gameWidth, app.gameHeight);
-	if (pixels) memcpy(app.picture, pixels, app.picturePitch * app.gameHeight);
-	hwEnd();
-	if (pixels) app.pictureStale = false;
-	return pixels != NULL;
+	bool read = false;
+#ifdef APP_VULKAN
+	// Read the app's image of the core's frame back into a picture of the same size.
+	if (hwVulkan()) {
+		size_t const pitch = (size_t) app.gameWidth * 4;
+		uint8_t* const picture = pitch && app.gameHeight ? realloc(app.picture, pitch * (size_t) app.gameHeight) : NULL;
+		if (picture) {
+			app.picture = picture;
+			app.picturePitch = pitch;
+			read = drawVkCoreRead(app.picture, recording());
+		}
+	} else
+#endif
+	{
+		hwBegin();
+		const void* pixels = hwRead(app.gameWidth, app.gameHeight);
+		if (pixels) memcpy(app.picture, pixels, app.picturePitch * app.gameHeight);
+		hwEnd();
+		read = pixels != NULL;
+	}
+	if (read) app.pictureStale = false;
+	return read;
 }
 
 // The core's sound, gathered for the frame; sendSound sends it on.
@@ -1620,9 +1670,9 @@ void drawPicture(SDL_Rect to) {
 }
 
 static void present(void) {
-	SDL_SetRenderDrawColor(app.renderer, 0, 0, 0, 255);
-	SDL_RenderClear(app.renderer);
-	if (app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH)) {
+	drawFrameBegin();
+	bool const vulkan = drawVulkan();
+	if (!vulkan && app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH)) {
 		makeGameTexture(app.gameWidth, app.gameHeight);
 		if (app.hardwareTexture) {
 			hwBegin();
@@ -1639,9 +1689,9 @@ static void present(void) {
 			SDL_UpdateTexture(app.game, NULL, app.picture, (int) app.picturePitch);
 		}
 	}
-	if (app.game && app.loaded) {
+	if (app.loaded && (vulkan ? app.gameWidth > 0 : app.game != NULL)) {
 		int width, height;
-		SDL_GetRendererOutputSize(app.renderer, &width, &height);
+		drawSize(&width, &height);
 		SDL_Rect to = { 0, 0, width, height };
 		// The console's shape, as large as fits; in whole multiples with Integer Scaling.
 		if (!settings.stretch) {
@@ -1660,6 +1710,11 @@ static void present(void) {
 		to.x = (width - to.w) / 2;
 		to.y = (height - to.h) / 2;
 		app.pictureRect = to;
+#ifdef APP_VULKAN
+		if (vulkan) {
+			drawVkPictureDraw(to, settings.filter);
+		} else
+#endif
 		if (appHooks.pictureDraw) {
 			appHooks.pictureDraw(to);
 		} else {
@@ -1668,11 +1723,18 @@ static void present(void) {
 	}
 	touchDraw();
 	uiDraw();
-	SDL_RenderPresent(app.renderer);
+	drawFrameEnd();
 }
 
 // Makes the renderer again, as VSync changes; a software one if the GPU's can't be made.
 void recreateRenderer(void) {
+#ifdef APP_VULKAN
+	// The Vulkan device stays, and only its swapchain is made again for VSync.
+	if (drawVulkan()) {
+		drawVkRestart();
+		return;
+	}
+#endif
 	if (app.game) {
 		SDL_DestroyTexture(app.game);
 		app.game = NULL;
@@ -2031,7 +2093,7 @@ static uint16_t retroModifiers(Uint16 mod) {
 static bool mouseOverPicture(int x, int y) {
 	int ww, wh, width, height;
 	SDL_GetWindowSize(app.window, &ww, &wh);
-	SDL_GetRendererOutputSize(app.renderer, &width, &height);
+	drawSize(&width, &height);
 	mouseAt[0] = ww ? (float) x * width / ww : 0;
 	mouseAt[1] = wh ? (float) y * height / wh : 0;
 	mouseSeen = true;
@@ -2365,14 +2427,19 @@ int main(int argc, char** argv) {
 	if (settings.fullscreen) {
 		fitDisplay(&width, &height);
 	}
-	app.window = SDL_CreateWindow(APP_NAME, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
-	                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+	Uint32 const flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+	app.window = SDL_CreateWindow(APP_NAME, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, flags | drawWindowFlags());
+	// If SDL can't make a Vulkan window because its video driver has no Vulkan, make one for SDL's
+	// renderer instead.
+	if (!app.window && drawWindowFlags()) {
+		fprintf(stderr, APP_ID ": Vulkan: %s; SDL's renderer draws instead\n", SDL_GetError());
+		app.window = SDL_CreateWindow(APP_NAME, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height, flags);
+	}
 	if (!app.window) {
 		fprintf(stderr, APP_ID ": %s\n", SDL_GetError());
 		return 1;
 	}
-	recreateRenderer();
-	if (!app.renderer || !uiInit()) {
+	if (!drawStart() || !uiInit()) {
 		fprintf(stderr, APP_ID ": %s\n", SDL_GetError());
 		return 1;
 	}
@@ -2571,6 +2638,7 @@ int main(int argc, char** argv) {
 	if (audio) {
 		SDL_CloseAudioDevice(audio);
 	}
+	drawStop();
 	SDL_Quit();
 	return 0;
 }

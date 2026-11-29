@@ -16,6 +16,8 @@
 
 #include "frontend.h"
 
+#include "draw.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -237,7 +239,7 @@ static bool mouseEvent(const SDL_Event* event) {
 	}
 	int ww, wh, width, height;
 	SDL_GetWindowSize(app.window, &ww, &wh);
-	SDL_GetRendererOutputSize(app.renderer, &width, &height);
+	drawSize(&width, &height);
 	int const mx = button ? event->button.x : event->motion.x, my = button ? event->button.y : event->motion.y;
 	float const x = ww ? (float) mx * width / ww : 0, y = wh ? (float) my * height / wh : 0;
 	if (motion) {
@@ -279,7 +281,7 @@ bool touchEvent(const SDL_Event* event) {
 		return false;
 	}
 	int width, height;
-	SDL_GetRendererOutputSize(app.renderer, &width, &height);
+	drawSize(&width, &height);
 	float const x = event->tfinger.x * width, y = event->tfinger.y * height;
 	struct Control controls[CONTROLS];
 	layout(controls, width, height);
@@ -412,17 +414,16 @@ static void drawShape(float x, float y, float w, float h, SDL_Color fill, SDL_Co
 			index[n++] = q[k];
 		}
 	}
-	SDL_RenderGeometry(app.renderer, NULL, v, 3 * STEPS + 1, index, n);
+	drawGeometry(v, 3 * STEPS + 1, index, n);
 }
 
 static void fillRectF(float x, float y, float w, float h, SDL_Color color) {
-	SDL_SetRenderDrawColor(app.renderer, color.r, color.g, color.b, color.a);
-	SDL_RenderFillRectF(app.renderer, &(SDL_FRect) { x, y, w, h });
+	drawFill((SDL_FRect) { x, y, w, h }, color);
 }
 
 static void fillTriangle(float x0, float y0, float x1, float y1, float x2, float y2, SDL_Color color) {
 	SDL_Vertex const v[3] = { { { x0, y0 }, color, { 0, 0 } }, { { x1, y1 }, color, { 0, 0 } }, { { x2, y2 }, color, { 0, 0 } } };
-	SDL_RenderGeometry(app.renderer, NULL, v, 3, NULL, 0);
+	drawGeometry(v, 3, NULL, 0);
 }
 
 static void label(const char* text, float x, float y, int size, SDL_Color color) {
@@ -439,12 +440,11 @@ void touchDraw(void) {
 		return;
 	}
 	int width, height;
-	SDL_GetRendererOutputSize(app.renderer, &width, &height);
+	drawSize(&width, &height);
 	struct Control controls[CONTROLS];
 	layout(controls, width, height);
 	SDL_Color const up = { 16, 20, 28, 110 }, down = { 255, 255, 255, 120 }, edge = { 255, 255, 255, 120 }, text = { 255, 255, 255, 210 };
 	float const e = SDL_max(1.5f, SDL_min(width, height) * 0.004f);
-	SDL_SetRenderDrawBlendMode(app.renderer, SDL_BLENDMODE_BLEND);
 	for (int i = 0; i < CONTROLS; ++i) {
 		struct Control const* c = &controls[i];
 		if (!joystick && c->button != MENU) {

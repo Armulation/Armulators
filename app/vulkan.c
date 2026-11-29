@@ -7,7 +7,10 @@
 #include "frontend.h"
 
 #ifdef ARMULATORS_APP_VULKAN
+// gfx's build defines it too.
+#ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
+#endif
 #include "libretro_vulkan.h"
 #include <stdlib.h>
 #include <string.h>

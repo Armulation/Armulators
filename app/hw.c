@@ -6,8 +6,16 @@
 // A core that draws with the GPU (RETRO_ENVIRONMENT_SET_HW_RENDER) gets a GL context of its own beside
 // the renderer's, current while the core runs, and a framebuffer it draws each frame into. The frame
 // is read back as a picture, which then shows, records and goes under the menus as any core's does.
+//
+// With the Vulkan driver, a core gets Vulkan instead (RETRO_HW_CONTEXT_VULKAN). It uses the app's own
+// device and queue (draw-vk.c's, through gfx), and the image it sets each frame is drawn as the picture
+// right where it is on the GPU. It's only read back for things that need it in memory (screenshots,
+// thumbnails, recording). The device is made before any core is, so a core's negotiation interface
+// (which makes a device with what the core asks for) isn't used, and the core gets the device as it is.
 
 #include "frontend.h"
+
+#include "draw.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +76,8 @@ static GLuint presentationFramebuffer;
 // What the core asked for, its context, how deeply it's current, and its framebuffer.
 static struct retro_hw_render_callback hw;
 static bool asked;
+// Whether the core asked for Vulkan, and whether it has been told it has it (context_reset).
+static bool vulkan, vulkanStarted;
 static SDL_GLContext context;
 static int depth;
 static GLuint framebuffer, color, depthBuffer;
@@ -104,6 +114,12 @@ static bool glRenderer(void) {
 }
 
 bool hwPreferred(unsigned* type) {
+#ifdef APP_VULKAN
+	if (drawVulkan()) {
+		*type = RETRO_HW_CONTEXT_VULKAN;
+		return true;
+	}
+#endif
 	if (!glRenderer()) {
 		return false;
 	}
@@ -120,6 +136,15 @@ static retro_proc_address_t procAddress(const char* name) {
 }
 
 bool hwAsk(struct retro_hw_render_callback* callback) {
+#ifdef APP_VULKAN
+	// With the Vulkan driver, the core runs on the app's device (gfx's). Otherwise it runs on a device of
+	// vulkan.c's and its frames are read back.
+	if (callback->context_type == RETRO_HW_CONTEXT_VULKAN && drawVulkan()) {
+		hw = *callback;
+		asked = vulkan = true;
+		return true;
+	}
+#endif
 	if (callback->context_type == RETRO_HW_CONTEXT_VULKAN) return hwVulkanAsk(callback);
 	bool const es = callback->context_type == RETRO_HW_CONTEXT_OPENGLES2 || callback->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
 	                callback->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION;
@@ -131,7 +156,33 @@ bool hwAsk(struct retro_hw_render_callback* callback) {
 	callback->get_proc_address = procAddress;
 	hw = *callback;
 	asked = true;
+	vulkan = false;
 	return true;
+}
+
+// Handles a Vulkan core's environment calls. On the app's device, the core gets its interface but no
+// negotiation of any version, because the device is made before any core is. Otherwise vulkan.c
+// handles them.
+bool hwEnvironment(unsigned command, void* data) {
+#ifdef APP_VULKAN
+	if (asked && vulkan) {
+		switch (command) {
+		case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+			*(const void**) data = drawVkCoreInterface();
+			return *(const void**) data != NULL;
+		case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
+			((struct retro_hw_render_context_negotiation_interface*) data)->interface_version = 0;
+			return true;
+		default:
+			return false;
+		}
+	}
+#endif
+	return hwVulkanEnvironment(command, data);
+}
+
+bool hwVulkan(void) {
+	return vulkanStarted;
 }
 
 void hwBegin(void) {
@@ -213,6 +264,16 @@ bool hwResize(const struct retro_game_geometry* geometry) {
 }
 
 void hwStop(void) {
+#ifdef APP_VULKAN
+	// Before the core frees its images, the GPU has to be done with them and gfx has to let go of them.
+	if (vulkanStarted) {
+		drawVkCoreDone();
+		if (hw.context_destroy) {
+			hw.context_destroy();
+		}
+	}
+	vulkan = vulkanStarted = false;
+#endif
 	hwVulkanStop();
 	if (context) {
 		hwBegin();
@@ -242,6 +303,15 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 	if (!asked) {
 		return true;
 	}
+#ifdef APP_VULKAN
+	if (vulkan) {
+		vulkanStarted = true;
+		if (hw.context_reset) {
+			hw.context_reset();
+		}
+		return true;
+	}
+#endif
 	bool const es = hw.context_type != RETRO_HW_CONTEXT_OPENGL && hw.context_type != RETRO_HW_CONTEXT_OPENGL_CORE;
 	unsigned major = hw.version_major, minor = hw.version_minor;
 	if (hw.context_type == RETRO_HW_CONTEXT_OPENGLES2 || hw.context_type == RETRO_HW_CONTEXT_OPENGLES3) {
@@ -297,7 +367,7 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 }
 
 bool hwRunning(void) {
-	return context != NULL || hwVulkanRunning();
+	return context != NULL || vulkanStarted || hwVulkanRunning();
 }
 
 bool hwCanPresent(void) {

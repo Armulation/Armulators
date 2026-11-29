@@ -145,4 +145,15 @@ function(armulators_app TARGET)
 			${deps}/rcheevos/include ${deps}/rcheevos/src ${deps}/libretro-common/include)
 		target_link_libraries(app-hw-resize-test PRIVATE ${SDL2_LIBRARY} m)
 	endif()
+
+	# The Vulkan presenter (vk/, draw.h on gfx) is built when the emulator's build has C++, because gfx
+	# manages memory with VMA, which is C++. Without it the app draws with SDL's renderer alone.
+	if(CMAKE_CXX_COMPILER_LOADED)
+		armulators_gfx()
+		target_sources(${TARGET} PRIVATE ${app}/vk/draw-vk.c)
+		target_compile_definitions(${TARGET} PRIVATE APP_VULKAN)
+		target_link_libraries(${TARGET} armulators-gfx)
+		armulators_spirv(${TARGET} ${app}/vk/draw.vert ${app}/vk/draw.frag ${app}/vk/picture.vert ${app}/vk/picture.frag)
+		set_target_properties(${TARGET} PROPERTIES LINKER_LANGUAGE CXX)
+	endif()
 endfunction()

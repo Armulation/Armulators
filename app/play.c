@@ -401,7 +401,7 @@ static void timestamp(char* out, size_t size) {
 
 // The picture as the core made it, unscaled, to a PNG at path.
 static bool writePng(const char* path) {
-	if (!app.picture || !app.gameWidth) {
+	if (!pictureRead() || !app.gameWidth) {
 		return false;
 	}
 	int const w = app.gameWidth, h = app.gameHeight;
@@ -509,7 +509,7 @@ uint8_t* readPng(const char* path, int* width, int* height) {
 
 // The picture as the core made it, unscaled, to a PNG in the screenshots folder.
 void takeScreenshot(void) {
-	if (!app.picture || !app.gameWidth) {
+	if (!pictureRead() || !app.gameWidth) {
 		return;
 	}
 	char stamp[32], path[FILE_SIZE];
@@ -528,6 +528,7 @@ void takeScreenshot(void) {
 static FILE* videoPipe;
 static FILE* soundFile;
 static int recordWidth, recordHeight;
+static enum retro_pixel_format recordFormat;
 static uint32_t soundBytes;
 static char videoPath[FILE_SIZE], soundPath[FILE_SIZE], moviePath[FILE_SIZE];
 
@@ -614,12 +615,13 @@ bool recordToggle(void) {
 	snprintf(soundPath, sizeof(soundPath), "%s/.recording-sound.wav", shotDirectory);
 	recordWidth = app.gameWidth;
 	recordHeight = app.gameHeight;
+	recordFormat = app.format;
 	static char video[FILE_SIZE * 4], command[FILE_SIZE * 5];
 	shellWord(video, sizeof(video), videoPath);
 	snprintf(command, sizeof(command),
 	         "ffmpeg -loglevel error -y -f rawvideo -pixel_format %s -video_size %dx%d -framerate 59.7275 -i - "
 	         "-c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p %s",
-	         app.format == RETRO_PIXEL_FORMAT_XRGB8888 ? "bgra" : "rgb565le", recordWidth, recordHeight, video);
+	         recordFormat == RETRO_PIXEL_FORMAT_XRGB8888 ? "bgra" : "rgb565le", recordWidth, recordHeight, video);
 	videoPipe = popen(command, "w");
 	soundFile = fopen(soundPath, "wb");
 	if (!videoPipe || !soundFile) {
@@ -641,11 +643,12 @@ bool recordToggle(void) {
 }
 
 void recordVideo(const void* data, unsigned width, unsigned height, size_t pitch) {
-	// A change of picture size (the linked consoles' screens) isn't recorded.
-	if ((int) width != recordWidth || (int) height != recordHeight) {
+	// Frames that change the picture's size (the linked consoles' screens) or format (the GPU's frames
+	// versus the core's own) aren't recorded.
+	if ((int) width != recordWidth || (int) height != recordHeight || app.format != recordFormat) {
 		return;
 	}
-	size_t const row = width * (app.format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2);
+	size_t const row = width * (recordFormat == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2);
 	for (unsigned y = 0; y < height; ++y) {
 		fwrite((const uint8_t*) data + y * pitch, 1, row, videoPipe);
 	}
