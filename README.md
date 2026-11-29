@@ -7,6 +7,9 @@ Code shared by armGBA and armN64.
 - `libretro/`: libretro.h and what a libretro core needs beside its emulator: core options for new
   and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS) and worker
   threads (`workers`). `link.T` keeps a core's exports to `retro_*`.
+- `vkgl/`: the GL that a core's GL renderer uses, done with Vulkan, its shaders compiled by glslang
+  (`glslang.cmake`). The core builds it from a copy, with the Vulkan headers and glslang's sources;
+  `libretro/libretro_vulkan.h` is libretro's Vulkan interface for it.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
   rewind, netplay, cheats, achievements and on-screen controls. An emulator names it and its systems
   in an `app.cmake` and adds what only it needs through hooks (`app-hooks.h`).
@@ -39,6 +42,6 @@ Its AppImages are built from the emulator's folder with `armulators/package/appi
 `package.sh` beside it, and its APK with `armulators/package/android/build.sh`.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
-(`LICENSE`), except `libretro/libretro.h` (MIT, its own header), `app/stb_truetype.h` (public domain
-or MIT), the fonts in `app/fonts/` (SIL Open Font License 1.1, `LICENSES/OFL-1.1.txt`) and `deps/`
-(MIT and public domain, as each file states).
+(`LICENSE`), except `libretro/libretro.h` and `libretro/libretro_vulkan.h` (MIT, their own headers),
+`app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font License 1.1,
+`LICENSES/OFL-1.1.txt`) and `deps/` (MIT and public domain, as each file states).
