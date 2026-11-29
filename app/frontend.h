@@ -136,6 +136,9 @@ struct Settings {
 	int quitHold;
 	// Each player's controller, as SDL's GUID, put back in its place when it connects; "" for any.
 	char playerPads[PORTS][33];
+	// What's in each player's port for the core (libretro's device ids, from its controller info), given
+	// once a game has loaded: its first device until another is chosen.
+	unsigned portDevices[PORTS];
 	// The menus' look: the accent color, their size as a percentage, and how far the game behind them
 	// is dimmed (0 to 2).
 	int accent;
@@ -259,6 +262,10 @@ enum { TOGETHER = 4 };
 const struct retro_subsystem_info* coreSubsystems(void);
 bool loadTogether(const struct retro_subsystem_info* with, char paths[][PATH_SIZE]);
 bool loadedTogether(void);
+// The devices the core takes in a port (libretro's controller info) and how many; NULL when it names none.
+const struct retro_controller_description* corePortDevices(unsigned port, unsigned* count);
+// Gives the core each port's device from the settings, as RetroArch does once a game has loaded.
+void portDevicesGive(void);
 bool loadNoCartridge(void);
 void unloadGame(void);
 // The core's discs (libretro's disk control), when it has them; the members the older interface

@@ -1445,6 +1445,21 @@ static void choosePlayer(int port, int delta) {
 	}
 }
 
+// A player's port's device: the next the core takes there, given to it at once while a game runs.
+static void choosePortDevice(int port, int delta) {
+	unsigned count;
+	const struct retro_controller_description* const types = corePortDevices((unsigned) port, &count);
+	int at = 0;
+	for (unsigned i = 0; i < count; ++i) {
+		at = types[i].id == settings.portDevices[port] ? (int) i : at;
+	}
+	settings.portDevices[port] = types[wrap(at, delta ? delta : 1, (int) count)].id;
+	settingsWrite();
+	if (app.loaded) {
+		portDevicesGive();
+	}
+}
+
 static void playersMenu(void) {
 #ifdef __ANDROID__
 	const char* const firstAlone = settings.touchControls ? "On-Screen Controls" : "None";
@@ -1456,6 +1471,26 @@ static void playersMenu(void) {
 		snprintf(label, sizeof(label), "Player %d", p + 1);
 		addValue(label, app.pads[p] ? playerPadName(p) : p ? "None" : firstAlone, choosePlayer, p);
 		helpFor("This player's controller; left and right swap in another. Remembered.");
+	}
+	bool header = false;
+	for (int p = 0; p < PORTS; ++p) {
+		unsigned count;
+		const struct retro_controller_description* const types = corePortDevices((unsigned) p, &count);
+		if (count < 2) {
+			continue;
+		}
+		if (!header) {
+			addHeader("Devices");
+			header = true;
+		}
+		const char* name = types[0].desc;
+		for (unsigned i = 0; i < count; ++i) {
+			name = types[i].id == settings.portDevices[p] ? types[i].desc : name;
+		}
+		char label[24];
+		snprintf(label, sizeof(label), "Player %d Device", p + 1);
+		addValue(label, name, choosePortDevice, p);
+		helpFor("What this player plays the game with: a controller, a mouse, a light gun or another the core has. Remembered.");
 	}
 }
 
@@ -1473,7 +1508,7 @@ static void controlsMenu(void) {
 	addItem("Keyboard...", openControlsPage, 1);
 	helpFor("The keys and hotkeys on the keyboard, which plays player 1.");
 	addItem("Players...", openControlsPage, 2);
-	helpFor("Which controller plays each player, here and in netplay.");
+	helpFor("Which controller plays each player, here and in netplay, and what each player plays the game with.");
 #ifdef __ANDROID__
 	addValue("On-Screen Controls", onOff(settings.touchControls), changeSetting, SET_TOUCH);
 	helpFor("A controller on the screen, played by touch, there while no other controller is connected.");

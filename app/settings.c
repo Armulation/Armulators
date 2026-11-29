@@ -45,6 +45,9 @@ void settingsDefaults(void) {
 	settings.touchControls = true;
 	settings.quitTwice = true;
 	settings.quitHold = 1;
+	for (int i = 0; i < PORTS; ++i) {
+		settings.portDevices[i] = RETRO_DEVICE_JOYPAD;
+	}
 	settings.volume = 100;
 	settings.latency = 3;
 	settings.rewindMegabytes = 64;
@@ -226,6 +229,8 @@ static void takeSetting(const char* key, const char* value) {
 		settings.quitHold = n < 0 ? 0 : n > 5 ? 5 : n;
 	} else if (!strncmp(key, "player_pad_", 11) && atoi(key + 11) >= 1 && atoi(key + 11) <= PORTS) {
 		copyText(settings.playerPads[atoi(key + 11) - 1], sizeof(settings.playerPads[0]), value);
+	} else if (!strncmp(key, "port_device_", 12) && atoi(key + 12) >= 1 && atoi(key + 12) <= PORTS) {
+		settings.portDevices[atoi(key + 12) - 1] = (unsigned) n;
 	} else if (!strcmp(key, "touch_controls")) {
 		settings.touchControls = yes;
 	} else if (!strcmp(key, "hotkeypad")) {
@@ -311,7 +316,7 @@ void settingsWrite(void) {
 	        no[settings.showMessages], no[settings.touchControls], no[settings.swapFaceButtons]);
 	fprintf(f, "quit_twice = %s\nquit_hold = %d\n", no[settings.quitTwice], settings.quitHold);
 	for (int i = 0; i < PORTS; ++i) {
-		fprintf(f, "player_pad_%d = \"%s\"\n", i + 1, settings.playerPads[i]);
+		fprintf(f, "player_pad_%d = \"%s\"\nport_device_%d = %u\n", i + 1, settings.playerPads[i], i + 1, settings.portDevices[i]);
 	}
 	for (int i = 0; i < BUTTONS; ++i) {
 		fprintf(f, "key_%d = %d\npad_%d = %d\n", i, settings.keys[i], i, settings.pad[i]);

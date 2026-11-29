@@ -92,6 +92,8 @@ static bool coreFastForward;
 enum { SAVES = 8 };
 static uint8_t* writtenSave[SAVES];
 static size_t writtenSize[SAVES];
+// The devices the core takes in each port (libretro's controller info), NULL when it names none.
+static const struct retro_controller_info* controllerInfo;
 // The files loaded together (a subsystem of the core's), each one's name for its saves and its data;
 // loadedWith is NULL for a game on its own.
 static const struct retro_subsystem_info* subsystems;
@@ -441,6 +443,9 @@ static bool environment(unsigned command, void* data) {
 	// What this frontend has no use for, accepted.
 	case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
 	case RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS:
+		return true;
+	case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+		controllerInfo = data;
 		return true;
 	case RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO:
 		subsystems = data && ((const struct retro_subsystem_info*) data)->desc ? data : NULL;
@@ -972,6 +977,7 @@ static int16_t gunState(unsigned id) {
 
 // The buttons the core reads: netplay's for each player when connected; the sticks only when not.
 static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
+	device &= RETRO_DEVICE_MASK;
 	if (port >= PORTS) {
 		return 0;
 	}
@@ -1252,6 +1258,7 @@ bool loadNoCartridge(void) {
 	retro_get_system_av_info(&av);
 	app.geometry = av.geometry;
 	takeTiming(&av.timing);
+	portDevicesGive();
 	app.gamePath[0] = '\0';
 	snprintf(app.gameName, sizeof(app.gameName), "No Cartridge");
 	app.loaded = true;
@@ -1317,6 +1324,7 @@ static bool gameStarted(const char* path, const char* name, void* data, size_t s
 	if (slash) {
 		*slash = '\0';
 	}
+	portDevicesGive();
 	app.loaded = true;
 	app.states = retro_serialize_size() > 0;
 	app.paused = false;
@@ -1391,6 +1399,32 @@ bool loadGame(const char* path) {
 
 const struct retro_subsystem_info* coreSubsystems(void) {
 	return subsystems;
+}
+
+const struct retro_controller_description* corePortDevices(unsigned port, unsigned* count) {
+	for (unsigned p = 0; controllerInfo && controllerInfo[p].types; ++p) {
+		if (p == port) {
+			*count = controllerInfo[p].num_types;
+			return controllerInfo[p].types;
+		}
+	}
+	*count = 0;
+	return NULL;
+}
+
+void portDevicesGive(void) {
+	for (unsigned port = 0; port < PORTS; ++port) {
+		unsigned count;
+		const struct retro_controller_description* const types = corePortDevices(port, &count);
+		if (!count) {
+			continue;
+		}
+		unsigned device = types[0].id;
+		for (unsigned i = 0; i < count; ++i) {
+			device = types[i].id == settings.portDevices[port] ? types[i].id : device;
+		}
+		retro_set_controller_port_device(port, device);
+	}
 }
 
 bool loadedTogether(void) {
