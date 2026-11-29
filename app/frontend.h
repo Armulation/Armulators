@@ -74,13 +74,16 @@ enum { ACCENTS = 8 };
 // The descriptor's accent color (APP_ACCENT), the default, as its number.
 int accentDefault(void);
 
-// A controller binding: a button, or a trigger past half way.
+// A controller binding: a button, a trigger past half way, or a stick direction (PAD_STICK plus its
+// axis, SDL's left X and Y and right X and Y, times two, plus one for the positive way: right, down).
 enum {
 	PAD_NONE = -1,
 	// The Hotkey on Auto: Home on a controller that has one, otherwise Select.
 	PAD_AUTO = -2,
 	PAD_LEFT_TRIGGER = 100,
 	PAD_RIGHT_TRIGGER = 101,
+	PAD_STICK = 200,
+	PAD_STICK_END = PAD_STICK + 8,
 };
 
 struct Settings {
@@ -98,9 +101,10 @@ struct Settings {
 	int rewindMegabytes;
 	bool autoState;
 	SDL_Scancode keys[KEYS];
-	// A controller's buttons for the game's, then (with stick keys) those that push the sticks, PAD_NONE
-	// for none.
+	// A controller's bindings for the game's buttons, then (with stick keys) for pushing the sticks each
+	// way, PAD_NONE for none; and a second, alternate one for each.
 	int pad[KEYS];
+	int padAlt[KEYS];
 	SDL_Scancode hotkeys[ACTIONS];
 	// A controller's hotkeys: the Hotkey held with each action's own button, as on ROCKNIX.
 	int padHotkey;
@@ -377,7 +381,8 @@ void osdProgress(const char* text, int percent);
 void osdClear(void);
 // A small sync arrow at the top left for a moment: netplay took the host's state.
 void osdResync(void);
-void uiCaptureBinding(int which, bool controller, bool hotkey);
+// Waits for a key, or a controller's button (or stick, for the game's), to bind: which's alternate with alt.
+void uiCaptureBinding(int which, bool controller, bool hotkey, bool alt);
 
 // play.c
 // The core's state saved and loaded with its GL context current: it may read its pictures back.

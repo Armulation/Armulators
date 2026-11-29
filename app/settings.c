@@ -28,6 +28,41 @@ const char* actionNames[ACTIONS] = {
 
 const char* const buttonNames[KEYS] = { APP_BUTTON_NAMES };
 
+// The names app.cmake's APP_PAD and APP_PAD_ALT give bindings: the face buttons by place, the stick
+// directions by stick and way.
+enum {
+	PADB_NONE = PAD_NONE,
+	PADB_SOUTH = SDL_CONTROLLER_BUTTON_A,
+	PADB_EAST = SDL_CONTROLLER_BUTTON_B,
+	PADB_WEST = SDL_CONTROLLER_BUTTON_X,
+	PADB_NORTH = SDL_CONTROLLER_BUTTON_Y,
+	PADB_SELECT = SDL_CONTROLLER_BUTTON_BACK,
+	PADB_HOME = SDL_CONTROLLER_BUTTON_GUIDE,
+	PADB_START = SDL_CONTROLLER_BUTTON_START,
+	PADB_L3 = SDL_CONTROLLER_BUTTON_LEFTSTICK,
+	PADB_R3 = SDL_CONTROLLER_BUTTON_RIGHTSTICK,
+	PADB_L1 = SDL_CONTROLLER_BUTTON_LEFTSHOULDER,
+	PADB_R1 = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,
+	PADB_UP = SDL_CONTROLLER_BUTTON_DPAD_UP,
+	PADB_DOWN = SDL_CONTROLLER_BUTTON_DPAD_DOWN,
+	PADB_LEFT = SDL_CONTROLLER_BUTTON_DPAD_LEFT,
+	PADB_RIGHT = SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
+	PADB_L2 = PAD_LEFT_TRIGGER,
+	PADB_R2 = PAD_RIGHT_TRIGGER,
+	PADB_LS_UP = PAD_STICK + 2,
+	PADB_LS_DOWN = PAD_STICK + 3,
+	PADB_LS_LEFT = PAD_STICK,
+	PADB_LS_RIGHT = PAD_STICK + 1,
+	PADB_RS_UP = PAD_STICK + 6,
+	PADB_RS_DOWN = PAD_STICK + 7,
+	PADB_RS_LEFT = PAD_STICK + 4,
+	PADB_RS_RIGHT = PAD_STICK + 5,
+};
+
+// The layout of frontend.cfg's controller bindings: 2 since stick rows are bound to stick directions
+// and have alternates; before, a stick row held only a button, now taken as its alternate.
+static int padLayout;
+
 // Values read from the files before the core names its options.
 static char* savedKeys[OPTIONS_MAX];
 static char* savedValues[OPTIONS_MAX];
@@ -73,10 +108,21 @@ void settingsDefaults(void) {
 		SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_F3, SDL_SCANCODE_INSERT,
 	};
 	memcpy(settings.keys, keys, sizeof(keys));
+	// The stick rows on the sticks themselves, each way on its own direction.
+	static const int sticks[STICK_KEYS] = { PADB_LS_UP, PADB_LS_DOWN, PADB_LS_LEFT, PADB_LS_RIGHT, PADB_RS_UP, PADB_RS_DOWN, PADB_RS_LEFT, PADB_RS_RIGHT };
 	memcpy(settings.pad, pad, sizeof(pad));
-	for (int i = BUTTONS; i < KEYS; ++i) {
-		settings.pad[i] = PAD_NONE;
+	memcpy(settings.pad + BUTTONS, sticks, sizeof(sticks));
+#ifdef APP_PAD_DEFAULTS
+	static const int padDefaults[] = { APP_PAD_DEFAULTS };
+	memcpy(settings.pad, padDefaults, sizeof(padDefaults) < sizeof(settings.pad) ? sizeof(padDefaults) : sizeof(settings.pad));
+#endif
+	for (int i = 0; i < KEYS; ++i) {
+		settings.padAlt[i] = PAD_NONE;
 	}
+#ifdef APP_PAD_ALT_DEFAULTS
+	static const int altDefaults[] = { APP_PAD_ALT_DEFAULTS };
+	memcpy(settings.padAlt, altDefaults, sizeof(altDefaults) < sizeof(settings.padAlt) ? sizeof(altDefaults) : sizeof(settings.padAlt));
+#endif
 	memcpy(settings.hotkeys, hotkeys, sizeof(hotkeys));
 	// ROCKNIX's hotkeys: with the Hotkey, X for the menu, A to pause, Start to quit, R and L to save and
 	// load a state, R2 to fast-forward, L2 to rewind and Y for the frame rate; B for a screenshot, as many
@@ -238,12 +284,22 @@ static void takeSetting(const char* key, const char* value) {
 		settings.touchControls = yes;
 	} else if (!strcmp(key, "hotkeypad")) {
 		settings.padHotkey = n;
-	} else if (!strncmp(key, "key_", 4) || !strncmp(key, "pad_", 4) || !strncmp(key, "hotkey_", 7) || !strncmp(key, "hotkeypad_", 10)) {
+	} else if (!strcmp(key, "pad_layout")) {
+		padLayout = n;
+	} else if (!strncmp(key, "key_", 4) || !strncmp(key, "pad_", 4) || !strncmp(key, "padalt_", 7) || !strncmp(key, "hotkey_", 7) ||
+	           !strncmp(key, "hotkeypad_", 10)) {
 		int const index = atoi(strrchr(key, '_') + 1);
+		// A controller's bindings for the buttons the app lists; the others keep their defaults.
+		bool const listed = index >= 0 && index < (APP_STICK_KEYS ? KEYS : BUTTONS) && buttonNames[index];
 		if (!strncmp(key, "key_", 4) && index >= 0 && index < (APP_STICK_KEYS ? KEYS : BUTTONS)) {
 			settings.keys[index] = (SDL_Scancode) n;
-		} else if (!strncmp(key, "pad_", 4) && index >= 0 && index < (APP_STICK_KEYS ? KEYS : BUTTONS)) {
+		} else if (!strncmp(key, "pad_", 4) && listed && index >= BUTTONS && padLayout < 2) {
+			// From before stick directions: the button is the alternate, the stick's direction stays.
+			settings.padAlt[index] = n;
+		} else if (!strncmp(key, "pad_", 4) && listed) {
 			settings.pad[index] = n;
+		} else if (!strncmp(key, "padalt_", 7) && listed) {
+			settings.padAlt[index] = n;
 		} else if (!strncmp(key, "hotkey_", 7) && index >= 0 && index < ACTIONS) {
 			settings.hotkeys[index] = (SDL_Scancode) n;
 		} else if (!strncmp(key, "hotkeypad_", 10) && index >= 0 && index < ACTIONS) {
@@ -263,6 +319,7 @@ static void cheevosPath(char path[FILE_SIZE]) {
 
 // frontend.cfg, over the defaults.
 void settingsRead(void) {
+	padLayout = 0;
 	char path[FILE_SIZE];
 	snprintf(path, sizeof(path), "%s/frontend.cfg", configDirectory);
 	readLines(path, takeSetting);
@@ -321,11 +378,9 @@ void settingsWrite(void) {
 	for (int i = 0; i < PORTS; ++i) {
 		fprintf(f, "player_pad_%d = \"%s\"\nport_device_%d = %u\n", i + 1, settings.playerPads[i], i + 1, settings.portDevices[i]);
 	}
-	for (int i = 0; i < BUTTONS; ++i) {
-		fprintf(f, "key_%d = %d\npad_%d = %d\n", i, settings.keys[i], i, settings.pad[i]);
-	}
-	for (int i = BUTTONS; i < (APP_STICK_KEYS ? KEYS : BUTTONS); ++i) {
-		fprintf(f, "key_%d = %d\npad_%d = %d\n", i, settings.keys[i], i, settings.pad[i]);
+	fprintf(f, "pad_layout = 2\n");
+	for (int i = 0; i < (APP_STICK_KEYS ? KEYS : BUTTONS); ++i) {
+		fprintf(f, "key_%d = %d\npad_%d = %d\npadalt_%d = %d\n", i, settings.keys[i], i, settings.pad[i], i, settings.padAlt[i]);
 	}
 	fprintf(f, "hotkeypad = %d\n", settings.padHotkey);
 	for (int i = 0; i < ACTIONS; ++i) {
@@ -500,6 +555,11 @@ const char* padName(int binding) {
 	}
 	if (binding == PAD_RIGHT_TRIGGER) {
 		return "Right Trigger";
+	}
+	if (binding >= PAD_STICK && binding < PAD_STICK_END) {
+		static const char* const sticks[8] = { "Left Stick Left", "Left Stick Right", "Left Stick Up", "Left Stick Down",
+			                                   "Right Stick Left", "Right Stick Right", "Right Stick Up", "Right Stick Down" };
+		return sticks[binding - PAD_STICK];
 	}
 	if (binding >= 0 && binding < SDL_CONTROLLER_BUTTON_MAX && names[binding]) {
 		return names[binding];

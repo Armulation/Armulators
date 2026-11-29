@@ -88,12 +88,15 @@ static const char* const keyRows[2][4] = {
 // The keyboard's last row: these, each a few keys wide.
 static const char* const keySpecials[] = { "Shift", "Space", "Delete", "Done" };
 
-// Waiting for a key or button to bind.
+// Waiting for a key or button to bind (a controller's alternate with alt). A stick binds once it has
+// been near its middle since then, so a stick still pushed from moving through the menu doesn't.
 static struct {
 	bool open;
 	int which;
 	bool controller;
 	bool hotkey;
+	bool alt;
+	bool rested[4];
 } capture;
 
 // The footer's hints. Each has a slot as wide as its controller or keyboard form, so switching
@@ -563,11 +566,19 @@ void uiCloseMenu(void) {
 }
 
 // Waits for a key or a controller's button for button which, or hotkey which.
-void uiCaptureBinding(int which, bool controller, bool hotkey) {
+void uiCaptureBinding(int which, bool controller, bool hotkey, bool alt) {
 	capture.open = true;
 	capture.which = which;
 	capture.controller = controller;
 	capture.hotkey = hotkey;
+	capture.alt = alt;
+	for (int axis = 0; axis < 4; ++axis) {
+		capture.rested[axis] = true;
+		for (int p = 0; p < PORTS; ++p) {
+			int const v = app.pads[p] ? SDL_GameControllerGetAxis(app.pads[p], (SDL_GameControllerAxis) axis) : 0;
+			capture.rested[axis] &= v > -8000 && v < 8000;
+		}
+	}
 }
 
 static void captured(int value) {
@@ -583,7 +594,7 @@ static void captured(int value) {
 			settings.hotkeys[capture.which] = (SDL_Scancode) value;
 		}
 	} else if (capture.controller) {
-		settings.pad[capture.which] = value;
+		(capture.alt ? settings.padAlt : settings.pad)[capture.which] = value;
 	} else {
 		settings.keys[capture.which] = (SDL_Scancode) value;
 	}
@@ -914,6 +925,16 @@ bool uiEvent(const SDL_Event* event) {
 		}
 		if (event->type == SDL_CONTROLLERBUTTONDOWN && capture.controller) {
 			captured(event->cbutton.button);
+			return true;
+		}
+		// A stick pushed most of the way, for the game's buttons and sticks (not hotkeys).
+		if (event->type == SDL_CONTROLLERAXISMOTION && capture.controller && !capture.hotkey && event->caxis.axis <= SDL_CONTROLLER_AXIS_RIGHTY) {
+			int const axis = event->caxis.axis, v = event->caxis.value;
+			if (v > -8000 && v < 8000) {
+				capture.rested[axis] = true;
+			} else if ((v > 24000 || v < -24000) && capture.rested[axis]) {
+				captured(PAD_STICK + axis * 2 + (v > 0));
+			}
 			return true;
 		}
 		if (event->type == SDL_CONTROLLERAXISMOTION && capture.controller && event->caxis.value > 24000 &&
@@ -1543,7 +1564,8 @@ static void drawCapture(int width, int height, int u) {
 	fillRect(0, 0, width, height, (SDL_Color) { 4, 6, 12, 140 });
 	const char* what = !capture.hotkey ? buttonNames[capture.which] : capture.which == ACTIONS ? "the Hotkey" : actionNames[capture.which];
 	char line[256];
-	snprintf(line, sizeof(line), !capture.controller ? "Press a key for %s" : capture.hotkey && capture.which < ACTIONS ? "Press the button for Hotkey + %s" : "Press a button for %s", what);
+	snprintf(line, sizeof(line), !capture.controller ? "Press a key for %s" : capture.hotkey && capture.which < ACTIONS ? "Press the button for Hotkey + %s"
+	         : capture.alt ? "Press a button or push a stick for %s's alternate" : "Press a button or push a stick for %s", what);
 	int const size = u, small = u * 17 / 20;
 	SDL_Rect panel;
 	panel.w = SDL_min(width - u, SDL_max(u * 22, textWidth(FACE_STRONG, size, line) + u * 3));

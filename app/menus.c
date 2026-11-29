@@ -1319,13 +1319,18 @@ static void gameplayMenu(void) {
 	helpFor("Runs frames ahead, so the game answers sooner. Costs speed.");
 }
 
-// which: the button's or hotkey's index, plus 1000 for a controller's, plus 2000 for a hotkey.
+// which: the button's or hotkey's index, plus 1000 for a controller's, 2000 for a hotkey, 3000 for a
+// controller's hotkey and 4000 for a controller's alternate. Left or right clears a controller's.
 static void bind(int which, int delta) {
+	int const kind = which / 1000, index = which % 1000;
 	if (delta) {
+		if (kind == 1 || kind == 4) {
+			(kind == 4 ? settings.padAlt : settings.pad)[index] = PAD_NONE;
+			settingsWrite();
+		}
 		return;
 	}
-	int const kind = which / 1000, index = which % 1000;
-	uiCaptureBinding(index, kind == 1 || kind == 3, kind >= 2);
+	uiCaptureBinding(index, kind == 1 || kind == 3 || kind == 4, kind == 2 || kind == 3, kind == 4);
 }
 
 // The default keys, buttons and hotkeys; the other settings are kept.
@@ -1368,22 +1373,54 @@ static const char* hotkeyHelp(int action, bool controller) {
 	}
 }
 
-static void padControlsMenu(void) {
+// A row of the game's buttons or sticks: its binding and alternate (alt false), or the alternate alone.
+static void padRow(int i, bool alt) {
+	char value[96];
+	if (alt) {
+		snprintf(value, sizeof(value), "%s", padName(settings.padAlt[i]));
+	} else if (settings.padAlt[i] != PAD_NONE && settings.pad[i] != PAD_NONE) {
+		snprintf(value, sizeof(value), "%s or %s", padName(settings.pad[i]), padName(settings.padAlt[i]));
+	} else {
+		snprintf(value, sizeof(value), "%s", padName(settings.pad[i] != PAD_NONE ? settings.pad[i] : settings.padAlt[i]));
+	}
+	addChoice(buttonNames[i], value, bind, (alt ? 4000 : 1000) + i);
+	// Left or right clears it.
+	items[itemCount - 1].adjustable = true;
+	helpFor(i >= BUTTONS ? "Pushes the game's stick this way: as far as a stick direction is pushed, or all the way with a button. Select to bind, left or right to clear."
+	                     : "Select, then press a button or push a stick to bind it; left or right clears it.");
+}
+
+// The game's buttons and sticks on a controller: their bindings, or (alt) their alternates.
+static void padRows(bool alt) {
 	addHeader("Buttons");
 	for (int k = 0; k < BUTTONS; ++k) {
-		int const i = buttonOrder[k];
-		if (!buttonNames[i]) {
-			continue;
+		if (buttonNames[buttonOrder[k]]) {
+			padRow(buttonOrder[k], alt);
 		}
-		addChoice(buttonNames[i], padName(settings.pad[i]), bind, 1000 + i);
 	}
 	if (APP_STICK_KEYS) {
 		addHeader("Sticks");
 		for (int i = BUTTONS; i < KEYS; ++i) {
-			addChoice(buttonNames[i], padName(settings.pad[i]), bind, 1000 + i);
-			helpFor("A button that pushes the stick all the way while held, besides the stick itself.");
+			padRow(i, alt);
 		}
 	}
+}
+
+static void padAltMenu(void) {
+	padRows(true);
+}
+
+static void openAlternates(int argument, int delta) {
+	(void) argument;
+	if (!delta) {
+		pushMenu(padAltMenu, "Alternates");
+	}
+}
+
+static void padControlsMenu(void) {
+	padRows(false);
+	addItem("Alternates...", openAlternates, 0);
+	helpFor("A second button or stick direction for each, both working at once.");
 	addHeader("Hotkeys");
 	addChoice("Hotkey", padHotkeyName(), bind, 3000 + ACTIONS);
 	helpFor("Held with each hotkey's button below. Auto is Home, or Select without one.");
