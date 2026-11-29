@@ -4,7 +4,7 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
 // draw.h on SDL's renderer, which draws the menus, text and touch controls the way they were drawn
-// before. On Vulkan, each call goes to vk/draw-vk.c instead.
+// before. On Vulkan and OpenGL, each call goes to gfx/draw-gfx.c instead.
 
 #include "frontend.h"
 
@@ -13,21 +13,30 @@
 
 #include <stdlib.h>
 
-static bool vulkan;
+// Whether gfx is drawing, and whether it's on Vulkan rather than OpenGL.
+static bool gfx, vulkan;
 
 Uint32 drawWindowFlags(void) {
-#ifdef APP_VULKAN
+#ifdef APP_GFX
 	if (settings.videoDriver == VIDEO_VULKAN) {
 		return SDL_WINDOW_VULKAN;
+	}
+	if (settings.videoDriver == VIDEO_GL) {
+		return SDL_WINDOW_OPENGL;
 	}
 #endif
 	return 0;
 }
 
 bool drawStart(void) {
-#ifdef APP_VULKAN
-	vulkan = settings.videoDriver == VIDEO_VULKAN && (SDL_GetWindowFlags(app.window) & SDL_WINDOW_VULKAN) && drawVkStart();
-	if (vulkan) {
+#ifdef APP_GFX
+	Uint32 const flags = SDL_GetWindowFlags(app.window);
+	if (settings.videoDriver == VIDEO_VULKAN && (flags & SDL_WINDOW_VULKAN) && drawGfxStart(false)) {
+		gfx = vulkan = true;
+		return true;
+	}
+	if (settings.videoDriver == VIDEO_GL && (flags & SDL_WINDOW_OPENGL) && drawGfxStart(true)) {
+		gfx = true;
 		return true;
 	}
 #endif
@@ -36,16 +45,20 @@ bool drawStart(void) {
 }
 
 void drawStop(void) {
-#ifdef APP_VULKAN
-	if (vulkan) {
+#ifdef APP_GFX
+	if (gfx) {
 		// Let the emulator's effects free what they made on the device.
 		if (appHooks.rendererGoing) {
 			appHooks.rendererGoing();
 		}
-		drawVkStop();
-		vulkan = false;
+		drawGfxStop();
+		gfx = vulkan = false;
 	}
 #endif
+}
+
+bool drawGfx(void) {
+	return gfx;
 }
 
 bool drawVulkan(void) {
@@ -53,9 +66,9 @@ bool drawVulkan(void) {
 }
 
 void drawSize(int* width, int* height) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkSize(width, height);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxSize(width, height);
 		return;
 	}
 #endif
@@ -65,9 +78,9 @@ void drawSize(int* width, int* height) {
 }
 
 void drawFrameBegin(void) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkFrameBegin();
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxFrameBegin();
 		return;
 	}
 #endif
@@ -76,9 +89,9 @@ void drawFrameBegin(void) {
 }
 
 void drawFrameEnd(void) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkFrameEnd();
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxFrameEnd();
 		return;
 	}
 #endif
@@ -91,9 +104,9 @@ DrawImage* drawImageMake(int width, int height, enum DrawFormat format, unsigned
 		return NULL;
 	}
 	*image = (DrawImage) { NULL, NULL, width, height, format, flags };
-#ifdef APP_VULKAN
-	if (vulkan) {
-		if (!drawVkImageMake(image)) {
+#ifdef APP_GFX
+	if (gfx) {
+		if (!drawGfxImageMake(image)) {
 			free(image);
 			return NULL;
 		}
@@ -112,9 +125,9 @@ DrawImage* drawImageMake(int width, int height, enum DrawFormat format, unsigned
 }
 
 void drawImageUpload(DrawImage* image, const void* pixels, int pitch) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkImageUpload(image, pixels, pitch);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxImageUpload(image, pixels, pitch);
 		return;
 	}
 #endif
@@ -125,9 +138,9 @@ void drawImageFree(DrawImage* image) {
 	if (!image) {
 		return;
 	}
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkImageFree(image);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxImageFree(image);
 	}
 #endif
 	if (image->sdl) {
@@ -137,9 +150,9 @@ void drawImageFree(DrawImage* image) {
 }
 
 void drawImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL_Color mod) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkImage(image, from, to, mod);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxImage(image, from, to, mod);
 		return;
 	}
 #endif
@@ -149,9 +162,9 @@ void drawImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL_C
 }
 
 void drawFill(SDL_FRect rect, SDL_Color color) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkFill(rect, color);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxFill(rect, color);
 		return;
 	}
 #endif
@@ -161,9 +174,9 @@ void drawFill(SDL_FRect rect, SDL_Color color) {
 }
 
 void drawGeometry(const SDL_Vertex* vertices, int count, const int* indices, int indexCount) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkGeometry(vertices, count, indices, indexCount);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxGeometry(vertices, count, indices, indexCount);
 		return;
 	}
 #endif
@@ -172,9 +185,9 @@ void drawGeometry(const SDL_Vertex* vertices, int count, const int* indices, int
 }
 
 void drawClip(const SDL_Rect* clip) {
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkClip(clip);
+#ifdef APP_GFX
+	if (gfx) {
+		drawGfxClip(clip);
 		return;
 	}
 #endif

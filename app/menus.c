@@ -1182,7 +1182,15 @@ static void changeSetting(int which, int delta) {
 		recreateRenderer();
 		break;
 	case SET_VIDEO_DRIVER:
-		settings.videoDriver = wrap(settings.videoDriver, d, VIDEO_DRIVERS);
+		// The menu lists them as Vulkan, OpenGL, then SDL's renderer.
+		{
+			static const int order[VIDEO_DRIVERS] = { VIDEO_VULKAN, VIDEO_GL, VIDEO_SDL };
+			int at = 0;
+			for (int i = 0; i < VIDEO_DRIVERS; ++i) {
+				at = order[i] == settings.videoDriver ? i : at;
+			}
+			settings.videoDriver = order[wrap(at, d, VIDEO_DRIVERS)];
+		}
 		osd("Video Driver: as " APP_NAME " starts again");
 		break;
 	case SET_FPS:
@@ -1281,10 +1289,10 @@ static void videoMenu(void) {
 	helpFor("Fills the display. On a handheld it's on from the start.");
 	addValue("VSync", onOff(settings.vsync), changeSetting, SET_VSYNC);
 	helpFor("Shows each frame as the display refreshes, so the picture doesn't tear.");
-#ifdef APP_VULKAN
-	static const char* const drivers[VIDEO_DRIVERS] = { "Vulkan", "OpenGL (SDL)" };
+#ifdef APP_GFX
+	static const char* const drivers[VIDEO_DRIVERS] = { [VIDEO_VULKAN] = "Vulkan", [VIDEO_GL] = "OpenGL", [VIDEO_SDL] = "SDL Renderer" };
 	addValue("Video Driver", drivers[settings.videoDriver], changeSetting, SET_VIDEO_DRIVER);
-	helpFor("What draws the picture and the menus: Vulkan, or SDL's renderer. As the app starts again.");
+	helpFor("What draws the picture and the menus: Vulkan, OpenGL, or SDL's renderer, the simplest. As the app starts again.");
 #endif
 	addHeader("Picture");
 	addValue("Integer Scaling", onOff(settings.integerScale), changeSetting, SET_INTEGER);

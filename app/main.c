@@ -612,11 +612,11 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 		}
 		return;
 	}
-#ifdef APP_VULKAN
+#ifdef APP_GFX
 	// If the core drew the frame with Vulkan on the app's device, its image is the picture. It's only read
 	// back when something needs it.
 	if (hwVulkan()) {
-		if (drawVkCoreFrame((int) width, (int) height)) {
+		if (drawGfxCoreFrame((int) width, (int) height)) {
 			pictureFormat(RETRO_PIXEL_FORMAT_XRGB8888);
 			app.gameWidth = (int) width, app.gameHeight = (int) height;
 			app.pictureStale = true;
@@ -652,9 +652,9 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 
 static void takePicture(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (app.hardwareTexture) { app.hardwareTexture = false; app.gameWidth = 0; }
-	// On Vulkan, draw-vk.c owns the picture's texture.
-	bool const vulkan = drawVulkan();
-	if (vulkan) {
+	// On Vulkan and OpenGL, draw-gfx.c owns the picture's texture.
+	bool const gpu = drawGfx();
+	if (gpu) {
 		if (!app.picture || (int) width != app.gameWidth || (int) height != app.gameHeight || pitch != app.picturePitch) {
 			app.gameWidth = (int) width, app.gameHeight = (int) height;
 			free(app.picture);
@@ -665,9 +665,9 @@ static void takePicture(const void* data, unsigned width, unsigned height, size_
 	} else if (!preparePicture(width, height, pitch)) {
 		return;
 	}
-#ifdef APP_VULKAN
-	if (vulkan) {
-		drawVkPicture(data, (int) width, (int) height, (int) pitch, app.format == RETRO_PIXEL_FORMAT_XRGB8888);
+#ifdef APP_GFX
+	if (gpu) {
+		drawGfxPicture(data, (int) width, (int) height, (int) pitch, app.format == RETRO_PIXEL_FORMAT_XRGB8888);
 	} else
 #endif
 	if (!appHooks.pictureCame || !appHooks.pictureCame()) {
@@ -684,7 +684,7 @@ static void takePicture(const void* data, unsigned width, unsigned height, size_
 bool pictureRead(void) {
 	if (!app.pictureStale) return app.picture != NULL;
 	bool read = false;
-#ifdef APP_VULKAN
+#ifdef APP_GFX
 	// Read the app's image of the core's frame back into a picture of the same size.
 	if (hwVulkan()) {
 		size_t const pitch = (size_t) app.gameWidth * 4;
@@ -692,7 +692,7 @@ bool pictureRead(void) {
 		if (picture) {
 			app.picture = picture;
 			app.picturePitch = pitch;
-			read = drawVkCoreRead(app.picture, recording());
+			read = drawGfxCoreRead(app.picture, recording());
 		}
 	} else
 #endif
@@ -1671,8 +1671,8 @@ void drawPicture(SDL_Rect to) {
 
 static void present(void) {
 	drawFrameBegin();
-	bool const vulkan = drawVulkan();
-	if (!vulkan && app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH)) {
+	bool const gpu = drawGfx();
+	if (!gpu && app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH)) {
 		makeGameTexture(app.gameWidth, app.gameHeight);
 		if (app.hardwareTexture) {
 			hwBegin();
@@ -1689,7 +1689,7 @@ static void present(void) {
 			SDL_UpdateTexture(app.game, NULL, app.picture, (int) app.picturePitch);
 		}
 	}
-	if (app.loaded && (vulkan ? app.gameWidth > 0 : app.game != NULL)) {
+	if (app.loaded && (gpu ? app.gameWidth > 0 : app.game != NULL)) {
 		int width, height;
 		drawSize(&width, &height);
 		SDL_Rect to = { 0, 0, width, height };
@@ -1710,10 +1710,10 @@ static void present(void) {
 		to.x = (width - to.w) / 2;
 		to.y = (height - to.h) / 2;
 		app.pictureRect = to;
-#ifdef APP_VULKAN
-		if (vulkan) {
-			if (!appHooks.pictureDrawVk || !appHooks.pictureDrawVk(to)) {
-				drawVkPictureDraw(to, settings.filter);
+#ifdef APP_GFX
+		if (gpu) {
+			if (!appHooks.pictureDrawGfx || !appHooks.pictureDrawGfx(to)) {
+				drawGfxPictureDraw(to, settings.filter);
 			}
 		} else
 #endif
@@ -1730,10 +1730,10 @@ static void present(void) {
 
 // Makes the renderer again, as VSync changes; a software one if the GPU's can't be made.
 void recreateRenderer(void) {
-#ifdef APP_VULKAN
-	// The Vulkan device stays, and only its swapchain is made again for VSync.
-	if (drawVulkan()) {
-		drawVkRestart();
+#ifdef APP_GFX
+	// gfx keeps its device. Vulkan makes the swapchain again for VSync, and OpenGL sets the swap interval.
+	if (drawGfx()) {
+		drawGfxRestart();
 		return;
 	}
 #endif

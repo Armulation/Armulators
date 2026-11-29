@@ -148,17 +148,17 @@ function(armulators_app TARGET)
 
 	# The Vulkan presenter (vk/, draw.h on gfx) is built when the emulator's build has C++, because gfx
 	# manages memory with VMA, which is C++. Without it the app draws with SDL's renderer alone.
-	# ARMULATORS_APP_VULKAN tells the emulator's build about it, for shaders of its own (armulators_spirv
-	# on the target) and code under APP_VULKAN.
-	set(ARMULATORS_APP_VULKAN OFF PARENT_SCOPE)
+	# ARMULATORS_APP_GFX tells the emulator's build about it, for shaders of its own (armulators_spirv on
+	# the target) and code under APP_GFX.
+	set(ARMULATORS_APP_GFX OFF PARENT_SCOPE)
 	if(CMAKE_CXX_COMPILER_LOADED)
-		set(ARMULATORS_APP_VULKAN ON PARENT_SCOPE)
+		set(ARMULATORS_APP_GFX ON PARENT_SCOPE)
 		armulators_gfx()
-		target_sources(${TARGET} PRIVATE ${app}/vk/draw-vk.c)
-		target_compile_definitions(${TARGET} PRIVATE APP_VULKAN)
+		target_sources(${TARGET} PRIVATE ${app}/gfx/draw-gfx.c)
+		target_compile_definitions(${TARGET} PRIVATE APP_GFX)
 		target_link_libraries(${TARGET} armulators-gfx)
-		armulators_spirv(${TARGET} ${app}/vk/draw.vert ${app}/vk/draw.frag ${app}/vk/picture.vert ${app}/vk/picture.frag
-			${app}/vk/effect.vert)
+		armulators_spirv(${TARGET} ${app}/gfx/draw.vert ${app}/gfx/draw.frag ${app}/gfx/picture.vert ${app}/gfx/picture.frag
+			${app}/gfx/effect.vert)
 		set_target_properties(${TARGET} PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endfunction()

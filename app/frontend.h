@@ -70,10 +70,11 @@ enum Filter {
 	FILTERS,
 };
 
-// The Video Driver setting, used the next time the app starts. Vulkan is gfx's, in an app built with it
-// (APP_VULKAN), and falls back to SDL's renderer when the GPU has none. SDL's renderer uses OpenGL or
-// GLES.
-enum VideoDriver { VIDEO_VULKAN, VIDEO_SDL, VIDEO_DRIVERS };
+// The Video Driver setting, used the next time the app starts. Vulkan and OpenGL are gfx's, in an app
+// built with it (APP_GFX), and fall back to SDL's renderer when the GPU can't run them. SDL's renderer
+// uses its own OpenGL, GLES or software driver. The numbers are the settings file's, which is why
+// OpenGL comes after SDL's renderer.
+enum VideoDriver { VIDEO_VULKAN, VIDEO_SDL, VIDEO_GL, VIDEO_DRIVERS };
 
 // The menus' accent colors.
 enum { ACCENTS = 8 };
@@ -352,7 +353,7 @@ void hwRendererReady(void);
 bool pictureRead(void);
 // hwEnvironment handles a Vulkan core's environment calls, for gfx's device or vulkan.c's. hwVulkan says
 // whether the core draws on the app's device. If it does, its frames' images are the picture
-// (drawVkCoreFrame) and are only read back when needed.
+// (drawGfxCoreFrame) and are only read back when needed.
 bool hwEnvironment(unsigned command, void* data);
 bool hwVulkan(void);
 void setPadForPort(void);

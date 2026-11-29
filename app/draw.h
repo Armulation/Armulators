@@ -3,11 +3,11 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// The app's drawing layer. It draws with SDL's renderer (draw.c) or with gfx on Vulkan (vk/draw-vk.c,
-// built in as APP_VULKAN when the build has C++). The menus, text, touch controls and the picture all go
-// through it. The Video Driver setting picks which one when the app starts, and Vulkan falls back to
-// SDL's renderer when the GPU has none. With SDL's renderer, the picture's own code (in main.c and the
-// emulator's hooks) draws the way it always did.
+// The app's drawing layer. It draws with SDL's renderer (draw.c) or with gfx on Vulkan or OpenGL
+// (gfx/draw-gfx.c, built in as APP_GFX when the build has C++). The menus, text, touch controls and the
+// picture all go through it. The Video Driver setting picks which one when the app starts, and it falls
+// back to SDL's renderer when the GPU can't run gfx. With SDL's renderer, the picture's own code (in
+// main.c and the emulator's hooks) draws the way it always did.
 
 #pragma once
 
@@ -33,6 +33,8 @@ typedef struct DrawImage {
 Uint32 drawWindowFlags(void);
 bool drawStart(void);
 void drawStop(void);
+// Whether gfx is drawing (on Vulkan or OpenGL), and whether it's on Vulkan.
+bool drawGfx(void);
 bool drawVulkan(void);
 // The window's size to draw in, in pixels.
 void drawSize(int* width, int* height);
@@ -52,50 +54,54 @@ void drawGeometry(const SDL_Vertex* vertices, int count, const int* indices, int
 // Keeps drawing inside clip, or the whole window if clip is NULL.
 void drawClip(const SDL_Rect* clip);
 
-#ifdef APP_VULKAN
+#ifdef APP_GFX
 #include "gfx.h"
 
-// vk/draw-vk.c, which draw.c calls into.
-bool drawVkStart(void);
-void drawVkStop(void);
-void drawVkSize(int* width, int* height);
-void drawVkFrameBegin(void);
-void drawVkFrameEnd(void);
-void drawVkRestart(void);
-bool drawVkImageMake(DrawImage* image);
-void drawVkImageUpload(DrawImage* image, const void* pixels, int pitch);
-void drawVkImageFree(DrawImage* image);
-void drawVkImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL_Color mod);
-void drawVkFill(SDL_FRect rect, SDL_Color color);
-void drawVkGeometry(const SDL_Vertex* vertices, int count, const int* indices, int indexCount);
-void drawVkClip(const SDL_Rect* clip);
+// gfx/draw-gfx.c, which draw.c calls into. drawGfxStart starts gfx on Vulkan, or on OpenGL if gl is set.
+// On OpenGL, drawGfxCurrent makes its context current again after a core's, and drawGfxGles says
+// whether it's GLES.
+bool drawGfxStart(bool gl);
+void drawGfxCurrent(void);
+bool drawGfxGles(void);
+void drawGfxStop(void);
+void drawGfxSize(int* width, int* height);
+void drawGfxFrameBegin(void);
+void drawGfxFrameEnd(void);
+void drawGfxRestart(void);
+bool drawGfxImageMake(DrawImage* image);
+void drawGfxImageUpload(DrawImage* image, const void* pixels, int pitch);
+void drawGfxImageFree(DrawImage* image);
+void drawGfxImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL_Color mod);
+void drawGfxFill(SDL_FRect rect, SDL_Color color);
+void drawGfxGeometry(const SDL_Vertex* vertices, int count, const int* indices, int indexCount);
+void drawGfxClip(const SDL_Rect* clip);
 // The picture. drawGfxPicture takes the core's frame as the core gives it (XRGB8888 or RGB565), and
 // drawGfxPictureDraw draws it into `to` with the filter.
-void drawVkPicture(const void* pixels, int width, int height, int pitch, bool xrgb);
-void drawVkPictureDraw(SDL_Rect to, int filter);
+void drawGfxPicture(const void* pixels, int width, int height, int pitch, bool xrgb);
+void drawGfxPictureDraw(SDL_Rect to, int filter);
 // For a core drawing with Vulkan on the app's device (see hw.c). drawGfxCoreInterface returns the
 // retro_hw_render_interface_vulkan the core is given. drawGfxCoreFrame takes the core's width by height
 // frame as the picture, and returns false if the core set no image. drawGfxCoreRead reads the picture
 // back as XRGB8888 rows. With keep set it holds on to what it read through for the next call, since
 // recording reads every frame. drawGfxCoreDone lets go of the core's images before its context_destroy.
-const void* drawVkCoreInterface(void);
-bool drawVkCoreFrame(int width, int height);
-bool drawVkCoreRead(void* pixels, bool keep);
-void drawVkCoreDone(void);
-// For an emulator's effects on the picture (its pictureDrawVk hook), drawn in passes of its own:
-// - drawVkEffects ends the window's pass and returns the device, for passes into the effect's own
+const void* drawGfxCoreInterface(void);
+bool drawGfxCoreFrame(int width, int height);
+bool drawGfxCoreRead(void* pixels, bool keep);
+void drawGfxCoreDone(void);
+// For an emulator's effects on the picture (its pictureDrawGfx hook), drawn in passes of its own:
+// - drawGfxEffects ends the window's pass and returns the device, for passes into the effect's own
 //   textures.
-// - drawVkPictureTexture returns the picture's texture and size, and whether it's a new picture since
+// - drawGfxPictureTexture returns the picture's texture and size, and whether it's a new picture since
 //   the last call. Ghosting should move on once per picture, however often the window is drawn.
-// - drawVkProgram makes a program from the effect's fragment shader (leave info's vertex empty). It
+// - drawGfxProgram makes a program from the effect's fragment shader (leave info's vertex empty). It
 //   draws over a square whose `at` (location 0) runs 0 to 1 from the top left, with a picture's row 0
 //   at the top.
-// - drawVkScreen opens the window's pass again, with the square covering `to`, for the last pass.
-// - Or drawVkTexture draws one of the effect's own textures into `to` the way the picture is drawn,
+// - drawGfxScreen opens the window's pass again, with the square covering `to`, for the last pass.
+// - Or drawGfxTexture draws one of the effect's own textures into `to` the way the picture is drawn,
 //   with the filter.
-GfxDevice* drawVkEffects(void);
-GfxTexture* drawVkPictureTexture(int* width, int* height, bool* fresh);
-GfxProgram* drawVkProgram(const struct GfxProgramInfo* info);
-bool drawVkScreen(SDL_Rect to);
-void drawVkTexture(GfxTexture* texture, SDL_Rect to, int filter);
+GfxDevice* drawGfxEffects(void);
+GfxTexture* drawGfxPictureTexture(int* width, int* height, bool* fresh);
+GfxProgram* drawGfxProgram(const struct GfxProgramInfo* info);
+bool drawGfxScreen(SDL_Rect to);
+void drawGfxTexture(GfxTexture* texture, SDL_Rect to, int filter);
 #endif

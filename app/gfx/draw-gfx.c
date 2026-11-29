@@ -3,15 +3,18 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// draw.h on Vulkan, with gfx. gfx gets a device on the window's surface, and each frame is a pass into
-// the swapchain's image. The menus' shapes and text go into batches, one draw for as long as the image
-// stays the same, and plain colors are drawn with a white image. The picture is drawn on its own, with
-// the Filter setting's look done in its shader. A core drawing with Vulkan (see hw.c) draws on the same
-// device, and its image is used as the picture directly, without a copy.
+// draw.h on gfx, with Vulkan or OpenGL. gfx gets a device on the window's surface (or on its GL context),
+// and each frame is a pass into the swapchain's image. On OpenGL that's gfx's texture of the window, which
+// is flipped the right way up into the window when the frame is shown. The menus' shapes and text go into
+// batches, one draw for as long as the image stays the same, and plain colors are drawn with a white
+// image. The picture is drawn on its own, with the Filter setting's look done in its shader. A core
+// drawing with Vulkan (see hw.c) draws on the same device, and its image is used as the picture
+// directly, without a copy.
 
 #include "frontend.h"
 
 #include "draw.h"
+#include "gfx-gl.h"
 #include "gfx-vulkan.h"
 
 #include <SDL_vulkan.h>
@@ -35,6 +38,9 @@ struct Vertex {
 
 static struct {
 	GfxDevice* device;
+	// Whether it's OpenGL, whether that's GLES rather than desktop GL, and the window's GL context.
+	bool gl, gles;
+	SDL_GLContext context;
 	GfxProgram *drawProgram, *pictureProgram;
 	DrawImage* white;
 	// The swapchain's size, and whether it must be made again.
@@ -75,10 +81,58 @@ static VkSurfaceKHR makeSurface(VkInstance instance, void* user) {
 
 static void logged(void* user, const char* message) {
 	(void) user;
-	fprintf(stderr, APP_ID ": Vulkan: %s\n", message);
+	fprintf(stderr, APP_ID ": %s: %s\n", V.gl ? "OpenGL" : "Vulkan", message);
 }
 
-bool drawVkStart(void) {
+static void* glFunction(const char* name) {
+	return SDL_GL_GetProcAddress(name);
+}
+
+// Makes the window's GL context. It tries GLES 3.0 first, since that's what a handheld's GPU has, then
+// desktop GL 3.3 core. With APP_GL_DEBUG set, it asks for a debug context and logs the driver's messages.
+static bool glStart(void) {
+	static const struct {
+		int profile, major, minor;
+	} wants[] = { { SDL_GL_CONTEXT_PROFILE_ES, 3, 0 }, { SDL_GL_CONTEXT_PROFILE_CORE, 3, 3 } };
+	bool const debug = getenv("APP_GL_DEBUG") != NULL;
+	for (size_t i = 0; i < sizeof wants / sizeof *wants && !V.context; ++i) {
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, wants[i].profile);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, wants[i].major);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, wants[i].minor);
+		SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, debug ? SDL_GL_CONTEXT_DEBUG_FLAG : 0);
+		V.context = SDL_GL_CreateContext(app.window);
+	}
+	SDL_GL_ResetAttributes();
+	if (!V.context) {
+		fprintf(stderr, APP_ID ": OpenGL: no GLES 3.0 or GL 3.3 context: %s; SDL's renderer draws instead\n", SDL_GetError());
+		return false;
+	}
+	SDL_GL_MakeCurrent(app.window, V.context);
+	char error[256];
+	V.device = gfxGlCreate(&(struct GfxGlOptions) { .getProcAddress = glFunction, .log = logged, .debug = debug }, error, sizeof error);
+	if (!V.device) {
+		fprintf(stderr, APP_ID ": OpenGL: %s; SDL's renderer draws instead\n", error);
+		SDL_GL_MakeCurrent(app.window, NULL);
+		SDL_GL_DeleteContext(V.context);
+		V.context = NULL;
+		return false;
+	}
+	gfxGlVersion(V.device, &V.gles);
+	return true;
+}
+
+void drawGfxCurrent(void) {
+	if (V.gl && V.context) {
+		SDL_GL_MakeCurrent(app.window, V.context);
+	}
+}
+
+bool drawGfxGles(void) {
+	return V.gl && V.gles;
+}
+
+// Makes the Vulkan device on the window's surface.
+static bool vulkanStart(void) {
 	unsigned count = 0;
 	const char* names[16];
 	if (!SDL_Vulkan_GetInstanceExtensions(app.window, &count, NULL) || count > 16 ||
@@ -95,71 +149,89 @@ bool drawVkStart(void) {
 		fprintf(stderr, APP_ID ": Vulkan: %s; SDL's renderer draws instead\n", error);
 		return false;
 	}
-	V.drawProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = { draw_vert, sizeof draw_vert },
-	                                                                      .fragment = { draw_frag, sizeof draw_frag },
+	return true;
+}
+
+bool drawGfxStart(bool gl) {
+	V.gl = gl;
+	if (!(gl ? glStart() : vulkanStart())) {
+		V.gl = false;
+		return false;
+	}
+	V.drawProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(draw_vert),
+	                                                                      .fragment = GFX_CODE(draw_frag),
 	                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 16,
 	                                                                      .name = "the menus" });
-	V.pictureProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = { picture_vert, sizeof picture_vert },
-	                                                                         .fragment = { picture_frag, sizeof picture_frag },
+	V.pictureProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(picture_vert),
+	                                                                         .fragment = GFX_CODE(picture_frag),
 	                                                                         .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
 	                                                                         .specs = 1, .name = "the picture" });
 	V.white = calloc(1, sizeof *V.white);
 	if (V.white) {
 		*V.white = (DrawImage) { NULL, NULL, 1, 1, DRAW_ARGB8888, DRAW_BLEND };
 	}
-	if (!V.drawProgram || !V.pictureProgram || !V.white || !drawVkImageMake(V.white)) {
-		fprintf(stderr, APP_ID ": Vulkan: %s; SDL's renderer draws instead\n", gfxError(V.device));
-		drawVkStop();
+	if (!V.drawProgram || !V.pictureProgram || !V.white || !drawGfxImageMake(V.white)) {
+		fprintf(stderr, APP_ID ": %s: %s; SDL's renderer draws instead\n", gl ? "OpenGL" : "Vulkan", gfxError(V.device));
+		drawGfxStop();
 		return false;
 	}
 	uint32_t const white = 0xffffffffu;
-	drawVkImageUpload(V.white, &white, 4);
+	drawGfxImageUpload(V.white, &white, 4);
 	V.stale = true;
-	fprintf(stderr, APP_ID ": Vulkan on %s\n", gfxCaps(V.device)->renderer);
+	fprintf(stderr, APP_ID ": %s on %s\n", gl ? "OpenGL" : "Vulkan", gfxCaps(V.device)->renderer);
 	return true;
 }
 
-void drawVkStop(void) {
+void drawGfxStop(void) {
 	if (!V.device) {
 		return;
 	}
 	gfxFinish(V.device);
-	drawVkCoreDone();
+	drawGfxCoreDone();
 	if (V.picture) {
-		drawVkImageFree(V.picture);
+		drawGfxImageFree(V.picture);
 		free(V.picture);
 	}
 	if (V.white) {
-		drawVkImageFree(V.white);
+		drawGfxImageFree(V.white);
 		free(V.white);
 	}
 	gfxDestroyProgram(V.device, V.drawProgram);
 	gfxDestroyProgram(V.device, V.pictureProgram);
 	gfxDestroy(V.device);
+	if (V.context) {
+		SDL_GL_MakeCurrent(app.window, NULL);
+		SDL_GL_DeleteContext(V.context);
+	}
 	free(V.vertices);
 	free(V.indices);
 	memset(&V, 0, sizeof V);
 }
 
-void drawVkSize(int* width, int* height) {
-	SDL_Vulkan_GetDrawableSize(app.window, width, height);
+void drawGfxSize(int* width, int* height) {
+	if (V.gl) {
+		SDL_GL_GetDrawableSize(app.window, width, height);
+	} else {
+		SDL_Vulkan_GetDrawableSize(app.window, width, height);
+	}
 }
 
-// Called when VSync changes. The swapchain is made again for the next frame.
-void drawVkRestart(void) {
+// Called when VSync changes. The swapchain is made again for the next frame, or on OpenGL the swap
+// interval is set.
+void drawGfxRestart(void) {
 	V.stale = true;
 }
 
 // ---- Images
 
-bool drawVkImageMake(DrawImage* image) {
+bool drawGfxImageMake(DrawImage* image) {
 	// SDL's ARGB8888 has BGRA's byte order. RGB24 has no GPU format of its own, so it's widened on upload.
 	enum GfxFormat const format = image->format == DRAW_RGB565 ? GFX_FORMAT_RGB565 : image->format == DRAW_RGB24 ? GFX_FORMAT_RGBA8 : GFX_FORMAT_BGRA8;
 	image->gfx = gfxCreateTexture(V.device, &(struct GfxTextureInfo) { image->width, image->height, format, GFX_TEXTURE_SAMPLED, 1 });
 	return image->gfx != NULL;
 }
 
-void drawVkImageUpload(DrawImage* image, const void* pixels, int pitch) {
+void drawGfxImageUpload(DrawImage* image, const void* pixels, int pitch) {
 	if (image->format != DRAW_RGB24) {
 		gfxUploadTexture(V.device, image->gfx, 0, 0, image->width, image->height, pixels, (size_t) pitch);
 		return;
@@ -181,7 +253,7 @@ void drawVkImageUpload(DrawImage* image, const void* pixels, int pitch) {
 
 static void flush(void);
 
-void drawVkImageFree(DrawImage* image) {
+void drawGfxImageFree(DrawImage* image) {
 	if (V.image == image) {
 		flush();
 	}
@@ -288,7 +360,7 @@ static void quad(DrawImage* image, float x0, float y0, float x1, float y1, float
 	}
 }
 
-void drawVkImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL_Color mod) {
+void drawGfxImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL_Color mod) {
 	SDL_Rect const all = { 0, 0, image->width, image->height }, window = { 0, 0, V.width, V.height };
 	from = from ? from : &all;
 	to = to ? to : &window;
@@ -300,11 +372,11 @@ void drawVkImage(DrawImage* image, const SDL_Rect* from, const SDL_Rect* to, SDL
 	     (float) (from->x + from->w) / w, (float) (from->y + from->h) / h, mod);
 }
 
-void drawVkFill(SDL_FRect r, SDL_Color color) {
+void drawGfxFill(SDL_FRect r, SDL_Color color) {
 	quad(V.white, r.x, r.y, r.x + r.w, r.y + r.h, 0.5f, 0.5f, 0.5f, 0.5f, color);
 }
 
-void drawVkGeometry(const SDL_Vertex* vertices, int count, const int* indices, int indexCount) {
+void drawGfxGeometry(const SDL_Vertex* vertices, int count, const int* indices, int indexCount) {
 	int const m = indices ? indexCount : count;
 	if (count > BATCH_VERTICES || !room(V.white, count, m)) {
 		return;
@@ -318,7 +390,7 @@ void drawVkGeometry(const SDL_Vertex* vertices, int count, const int* indices, i
 	}
 }
 
-void drawVkClip(const SDL_Rect* clip) {
+void drawGfxClip(const SDL_Rect* clip) {
 	flush();
 	V.clipped = clip != NULL;
 	if (clip) {
@@ -328,8 +400,23 @@ void drawVkClip(const SDL_Rect* clip) {
 
 // ---- Frames and the picture
 
-void drawVkFrameBegin(void) {
+void drawGfxFrameBegin(void) {
 	int width, height;
+	V.passOpen = V.passUsed = false;
+	V.clipped = false;
+	V.image = NULL;
+	if (V.gl) {
+		// A core's context may have been made current since the last frame.
+		SDL_GL_MakeCurrent(app.window, V.context);
+		SDL_GL_GetDrawableSize(app.window, &width, &height);
+		if (V.stale) {
+			SDL_GL_SetSwapInterval(settings.vsync ? 1 : 0);
+			V.stale = false;
+		}
+		V.width = width, V.height = height;
+		V.target = gfxGlScreen(V.device, width, height);
+		return;
+	}
 	SDL_Vulkan_GetDrawableSize(app.window, &width, &height);
 	if (V.stale || width != V.width || height != V.height) {
 		V.stale = !gfxVkSwapchain(V.device, width, height, settings.vsync);
@@ -341,26 +428,28 @@ void drawVkFrameBegin(void) {
 		V.stale = !gfxVkSwapchain(V.device, width, height, settings.vsync);
 		V.target = V.stale ? NULL : gfxVkAcquire(V.device);
 	}
-	V.passOpen = V.passUsed = false;
-	V.clipped = false;
-	V.image = NULL;
 }
 
-void drawVkFrameEnd(void) {
+void drawGfxFrameEnd(void) {
 	flush();
 	if (screenPass()) {
 		gfxEndPass(V.device);
-		V.stale = !gfxVkPresent(V.device);
+		if (V.gl) {
+			gfxGlPresent(V.device, 0);
+			SDL_GL_SwapWindow(app.window);
+		} else {
+			V.stale = !gfxVkPresent(V.device);
+		}
 	}
 	V.target = NULL;
 	V.passOpen = false;
 }
 
-void drawVkPicture(const void* pixels, int width, int height, int pitch, bool xrgb) {
+void drawGfxPicture(const void* pixels, int width, int height, int pitch, bool xrgb) {
 	enum DrawFormat const format = xrgb ? DRAW_ARGB8888 : DRAW_RGB565;
 	if (!V.picture || V.picture->width != width || V.picture->height != height || V.picture->format != format) {
 		if (V.picture) {
-			drawVkImageFree(V.picture);
+			drawGfxImageFree(V.picture);
 			free(V.picture);
 		}
 		V.picture = calloc(1, sizeof *V.picture);
@@ -368,13 +457,13 @@ void drawVkPicture(const void* pixels, int width, int height, int pitch, bool xr
 			return;
 		}
 		*V.picture = (DrawImage) { NULL, NULL, width, height, format, 0 };
-		if (!drawVkImageMake(V.picture)) {
+		if (!drawGfxImageMake(V.picture)) {
 			free(V.picture);
 			V.picture = NULL;
 			return;
 		}
 	}
-	drawVkImageUpload(V.picture, pixels, pitch);
+	drawGfxImageUpload(V.picture, pixels, pitch);
 	V.showCore = false;
 	++V.pictures;
 }
@@ -395,7 +484,7 @@ static void drawTexture(GfxTexture* texture, SDL_Rect to, int width, int height,
 	gfxDraw(V.device, 4, 0);
 }
 
-void drawVkPictureDraw(SDL_Rect to, int filter) {
+void drawGfxPictureDraw(SDL_Rect to, int filter) {
 	flush();
 	GfxTexture* const texture = V.showCore ? V.core : V.picture ? V.picture->gfx : NULL;
 	if (!texture || !V.width || !V.height || !screenPass()) {
@@ -407,12 +496,12 @@ void drawVkPictureDraw(SDL_Rect to, int filter) {
 
 // ---- A core drawing with Vulkan
 
-const void* drawVkCoreInterface(void) {
-	return V.device ? gfxVkFrontend(V.device) : NULL;
+const void* drawGfxCoreInterface(void) {
+	return V.device && !V.gl ? gfxVkFrontend(V.device) : NULL;
 }
 
-bool drawVkCoreFrame(int width, int height) {
-	GfxTexture* const image = V.device ? gfxVkCorePicture(V.device, width, height) : NULL;
+bool drawGfxCoreFrame(int width, int height) {
+	GfxTexture* const image = V.device && !V.gl ? gfxVkCorePicture(V.device, width, height) : NULL;
 	if (!image) {
 		return false;
 	}
@@ -430,7 +519,7 @@ static void readFree(void) {
 
 // Draws the core's image unchanged into a target of our own, which can be copied from where the core's
 // image can't, and reads that back.
-bool drawVkCoreRead(void* pixels, bool keep) {
+bool drawGfxCoreRead(void* pixels, bool keep) {
 	if (!V.showCore || !V.core || V.target) {
 		return false;
 	}
@@ -462,7 +551,7 @@ bool drawVkCoreRead(void* pixels, bool keep) {
 
 // ---- An emulator's effects
 
-GfxDevice* drawVkEffects(void) {
+GfxDevice* drawGfxEffects(void) {
 	flush();
 	if (V.passOpen) {
 		gfxEndPass(V.device);
@@ -471,7 +560,7 @@ GfxDevice* drawVkEffects(void) {
 	return V.device;
 }
 
-GfxTexture* drawVkPictureTexture(int* width, int* height, bool* fresh) {
+GfxTexture* drawGfxPictureTexture(int* width, int* height, bool* fresh) {
 	*fresh = V.pictures != V.picturesTaken;
 	V.picturesTaken = V.pictures;
 	if (V.showCore) {
@@ -482,13 +571,13 @@ GfxTexture* drawVkPictureTexture(int* width, int* height, bool* fresh) {
 	return V.picture ? V.picture->gfx : NULL;
 }
 
-GfxProgram* drawVkProgram(const struct GfxProgramInfo* info) {
+GfxProgram* drawGfxProgram(const struct GfxProgramInfo* info) {
 	struct GfxProgramInfo program = *info;
-	program.vertex = (struct GfxCode) { effect_vert, sizeof effect_vert };
+	program.vertex = (struct GfxCode) GFX_CODE(effect_vert);
 	return gfxCreateProgram(V.device, &program);
 }
 
-bool drawVkScreen(SDL_Rect to) {
+bool drawGfxScreen(SDL_Rect to) {
 	if (!screenPass() || to.w < 1 || to.h < 1) {
 		return false;
 	}
@@ -502,7 +591,7 @@ bool drawVkScreen(SDL_Rect to) {
 	return true;
 }
 
-void drawVkTexture(GfxTexture* texture, SDL_Rect to, int filter) {
+void drawGfxTexture(GfxTexture* texture, SDL_Rect to, int filter) {
 	flush();
 	if (!texture || !V.width || !V.height || !screenPass()) {
 		return;
@@ -511,12 +600,14 @@ void drawVkTexture(GfxTexture* texture, SDL_Rect to, int filter) {
 	V.image = NULL;
 }
 
-void drawVkCoreDone(void) {
+void drawGfxCoreDone(void) {
 	if (!V.device) {
 		return;
 	}
 	readFree();
 	V.core = NULL;
 	V.showCore = false;
-	gfxVkCoreDone(V.device);
+	if (!V.gl) {
+		gfxVkCoreDone(V.device);
+	}
 }
