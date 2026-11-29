@@ -130,7 +130,7 @@ function(armulators_app TARGET)
 	# Load the platform's Vulkan driver at runtime, using the core's vendored API headers.
 	if(ARG_VULKAN_INCLUDE_DIR)
 		target_compile_definitions(${TARGET} PRIVATE ARMULATORS_APP_VULKAN)
-		target_include_directories(${TARGET} PRIVATE ${ARG_VULKAN_INCLUDE_DIR})
+		target_include_directories(${TARGET} PRIVATE ${ARG_VULKAN_INCLUDE_DIR} ${app}/../libretro/vulkan)
 	endif()
 	# The callback test keeps only its frame path; the rest of the app is discarded.
 	if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TARGET app-pixel-format-test)

@@ -10,7 +10,7 @@ Code shared by armGBA, armN64 and armPSX.
   way round and evens it out to a circle. `link.T` keeps a core's exports to `retro_*`.
 - `vkgl/`: the GL that a core's GL renderer uses, done with Vulkan, its shaders compiled by glslang
   (`glslang.cmake`). The core builds it from a copy, with the Vulkan headers and glslang's sources;
-  `libretro/libretro_vulkan.h` is libretro's Vulkan interface for it.
+  `libretro/vulkan/libretro_vulkan.h` is libretro's Vulkan interface for it.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
   rewind, netplay, cheats, achievements, on-screen controls, controller bindings to buttons or stick
   directions (each with an alternate), and core options and controls kept for one game. An emulator
@@ -56,6 +56,6 @@ Its AppImages are built from the emulator's folder with `armulators/package/appi
 `package.sh` beside it, and its APK with `armulators/package/android/build.sh`.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
-(`LICENSE`), except `libretro/libretro.h` and `libretro/libretro_vulkan.h` (MIT, their own headers),
+(`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own headers),
 `app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font License 1.1,
 `LICENSES/OFL-1.1.txt`) and `deps/` (MIT and public domain, as each file states).
