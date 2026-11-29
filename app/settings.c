@@ -74,6 +74,9 @@ void settingsDefaults(void) {
 	};
 	memcpy(settings.keys, keys, sizeof(keys));
 	memcpy(settings.pad, pad, sizeof(pad));
+	for (int i = BUTTONS; i < KEYS; ++i) {
+		settings.pad[i] = PAD_NONE;
+	}
 	memcpy(settings.hotkeys, hotkeys, sizeof(hotkeys));
 	// ROCKNIX's hotkeys: with the Hotkey, X for the menu, A to pause, Start to quit, R and L to save and
 	// load a state, R2 to fast-forward, L2 to rewind and Y for the frame rate; B for a screenshot, as many
@@ -239,7 +242,7 @@ static void takeSetting(const char* key, const char* value) {
 		int const index = atoi(strrchr(key, '_') + 1);
 		if (!strncmp(key, "key_", 4) && index >= 0 && index < (APP_STICK_KEYS ? KEYS : BUTTONS)) {
 			settings.keys[index] = (SDL_Scancode) n;
-		} else if (!strncmp(key, "pad_", 4) && index >= 0 && index < BUTTONS) {
+		} else if (!strncmp(key, "pad_", 4) && index >= 0 && index < (APP_STICK_KEYS ? KEYS : BUTTONS)) {
 			settings.pad[index] = n;
 		} else if (!strncmp(key, "hotkey_", 7) && index >= 0 && index < ACTIONS) {
 			settings.hotkeys[index] = (SDL_Scancode) n;
@@ -322,7 +325,7 @@ void settingsWrite(void) {
 		fprintf(f, "key_%d = %d\npad_%d = %d\n", i, settings.keys[i], i, settings.pad[i]);
 	}
 	for (int i = BUTTONS; i < (APP_STICK_KEYS ? KEYS : BUTTONS); ++i) {
-		fprintf(f, "key_%d = %d\n", i, settings.keys[i]);
+		fprintf(f, "key_%d = %d\npad_%d = %d\n", i, settings.keys[i], i, settings.pad[i]);
 	}
 	fprintf(f, "hotkeypad = %d\n", settings.padHotkey);
 	for (int i = 0; i < ACTIONS; ++i) {

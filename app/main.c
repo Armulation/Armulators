@@ -1006,17 +1006,22 @@ static int16_t inputState(unsigned port, unsigned device, unsigned index, unsign
 		default: return 0;
 		}
 	}
-	// A stick's keys, held, push it all the way.
-	if (APP_STICK_KEYS && device == RETRO_DEVICE_ANALOG && port == 0 && !app.menuOpen && !app.typing && !netRunning() &&
-	    index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT && id <= RETRO_DEVICE_ID_ANALOG_Y) {
+	// A stick's keys or controller buttons, held, push it all the way.
+	SDL_GameController* pad = app.pads[port];
+	if (APP_STICK_KEYS && device == RETRO_DEVICE_ANALOG && !app.menuOpen && !netRunning() && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT &&
+	    id <= RETRO_DEVICE_ID_ANALOG_Y) {
 		const Uint8* const keys = SDL_GetKeyboardState(NULL);
 		int const at = BUTTONS + (int) index * 4 + (id == RETRO_DEVICE_ID_ANALOG_Y ? 0 : 2);
-		bool const less = settings.keys[at] && keys[settings.keys[at]], more = settings.keys[at + 1] && keys[settings.keys[at + 1]];
-		if (less != more) {
-			return less ? -32767 : 32767;
+		bool held[2];
+		for (int i = 0; i < 2; ++i) {
+			int const button = settings.pad[at + i];
+			held[i] = (port == 0 && !app.typing && settings.keys[at + i] && keys[settings.keys[at + i]]) ||
+			          (!(padBit(button) & heldBack[port]) && padHeld(pad, button));
+		}
+		if (held[0] != held[1]) {
+			return held[0] ? -32767 : 32767;
 		}
 	}
-	SDL_GameController* pad = app.pads[port];
 	if (device == RETRO_DEVICE_ANALOG && pad && !app.menuOpen && !netRunning() && index <= RETRO_DEVICE_INDEX_ANALOG_RIGHT &&
 	    id <= RETRO_DEVICE_ID_ANALOG_Y) {
 		SDL_GameControllerAxis axis = index == RETRO_DEVICE_INDEX_ANALOG_LEFT ? (id ? SDL_CONTROLLER_AXIS_LEFTY : SDL_CONTROLLER_AXIS_LEFTX)

@@ -1376,7 +1376,13 @@ static void padControlsMenu(void) {
 			continue;
 		}
 		addChoice(buttonNames[i], padName(settings.pad[i]), bind, 1000 + i);
-		helpFor(i == BUTTON_A ? "A also chooses in these menus." : i == BUTTON_B ? "B also goes back in these menus." : NULL);
+	}
+	if (APP_STICK_KEYS) {
+		addHeader("Sticks");
+		for (int i = BUTTONS; i < KEYS; ++i) {
+			addChoice(buttonNames[i], padName(settings.pad[i]), bind, 1000 + i);
+			helpFor("A button that pushes the stick all the way while held, besides the stick itself.");
+		}
 	}
 	addHeader("Hotkeys");
 	addChoice("Hotkey", padHotkeyName(), bind, 3000 + ACTIONS);

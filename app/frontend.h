@@ -98,7 +98,9 @@ struct Settings {
 	int rewindMegabytes;
 	bool autoState;
 	SDL_Scancode keys[KEYS];
-	int pad[BUTTONS];
+	// A controller's buttons for the game's, then (with stick keys) those that push the sticks, PAD_NONE
+	// for none.
+	int pad[KEYS];
 	SDL_Scancode hotkeys[ACTIONS];
 	// A controller's hotkeys: the Hotkey held with each action's own button, as on ROCKNIX.
 	int padHotkey;

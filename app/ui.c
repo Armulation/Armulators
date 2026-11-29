@@ -767,13 +767,9 @@ static bool inBrowser(void) {
 	return depth && stack[depth - 1].build == browserMenu;
 }
 
-// The controller button bound to the game's button: B's or A's own if it's bound to a trigger or not
-// at all.
+// The face button that chooses (A) or goes back (B): where A and B are before the game's buttons are
+// set, A on the right, or at the bottom with Swap A/B and X/Y, so setting them doesn't move these.
 static int menuButton(int button) {
-	int const bound = settings.pad[button];
-	if (bound >= 0 && bound < SDL_CONTROLLER_BUTTON_MAX) {
-		return bound;
-	}
 	return button == BUTTON_A ? SDL_CONTROLLER_BUTTON_B : SDL_CONTROLLER_BUTTON_A;
 }
 
@@ -1016,7 +1012,7 @@ bool uiEvent(const SDL_Event* event) {
 			uiCloseMenu();
 			return true;
 		}
-		// The buttons bound to the game's A and B choose and go back, as in RetroArch.
+		// A chooses and B goes back, as in RetroArch's menu, whatever the game's buttons are set to.
 		if (event->cbutton.button == menuButton(BUTTON_A)) {
 			confirm();
 			return true;
