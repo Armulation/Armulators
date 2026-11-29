@@ -12,8 +12,10 @@ Code shared by armGBA and armN64.
   (`glslang.cmake`). The core builds it from a copy, with the Vulkan headers and glslang's sources;
   `libretro/libretro_vulkan.h` is libretro's Vulkan interface for it.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
-  rewind, netplay, cheats, achievements and on-screen controls. An emulator names it and its systems
-  in an `app.cmake` and adds what only it needs through hooks (`app-hooks.h`).
+  rewind, netplay, cheats, achievements, on-screen controls, controller bindings to buttons or stick
+  directions (each with an alternate), and core options and controls kept for one game. An emulator
+  names it and its systems in an `app.cmake` (with its controller defaults, `APP_PAD` and
+  `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way.
 - `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its

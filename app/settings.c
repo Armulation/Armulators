@@ -317,6 +317,18 @@ static void cheevosPath(char path[FILE_SIZE]) {
 }
 #endif
 
+// This game's settings: its own core options and controls, in games/<game>.cfg, while a game that has
+// them runs. The shared ones are kept here meanwhile, and frontend.cfg and the options' file keep them.
+static bool gameOwn;
+static char gameFile[FILE_SIZE];
+static int sharedOptionCount;
+static char* sharedOptions[OPTIONS_MAX];
+static SDL_Scancode sharedKeys[KEYS];
+static int sharedPad[KEYS], sharedPadAlt[KEYS];
+static unsigned sharedDevices[PORTS];
+
+static void gameFileWrite(void);
+
 // frontend.cfg, over the defaults.
 void settingsRead(void) {
 	padLayout = 0;
@@ -376,17 +388,25 @@ void settingsWrite(void) {
 	        no[settings.showMessages], no[settings.touchControls], no[settings.swapFaceButtons]);
 	fprintf(f, "quit_twice = %s\nquit_hold = %d\n", no[settings.quitTwice], settings.quitHold);
 	for (int i = 0; i < PORTS; ++i) {
-		fprintf(f, "player_pad_%d = \"%s\"\nport_device_%d = %u\n", i + 1, settings.playerPads[i], i + 1, settings.portDevices[i]);
+		fprintf(f, "player_pad_%d = \"%s\"\nport_device_%d = %u\n", i + 1, settings.playerPads[i], i + 1,
+		        gameOwn ? sharedDevices[i] : settings.portDevices[i]);
 	}
+	// The controls (the shared ones while a game has its own).
+	const SDL_Scancode* const keys = gameOwn ? sharedKeys : settings.keys;
+	const int* const pad = gameOwn ? sharedPad : settings.pad;
+	const int* const padAlt = gameOwn ? sharedPadAlt : settings.padAlt;
 	fprintf(f, "pad_layout = 2\n");
 	for (int i = 0; i < (APP_STICK_KEYS ? KEYS : BUTTONS); ++i) {
-		fprintf(f, "key_%d = %d\npad_%d = %d\npadalt_%d = %d\n", i, settings.keys[i], i, settings.pad[i], i, settings.padAlt[i]);
+		fprintf(f, "key_%d = %d\npad_%d = %d\npadalt_%d = %d\n", i, keys[i], i, pad[i], i, padAlt[i]);
 	}
 	fprintf(f, "hotkeypad = %d\n", settings.padHotkey);
 	for (int i = 0; i < ACTIONS; ++i) {
 		fprintf(f, "hotkey_%d = %d\nhotkeypad_%d = %d\n", i, settings.hotkeys[i], i, settings.padHotkeys[i]);
 	}
 	fclose(f);
+	if (gameOwn) {
+		gameFileWrite();
+	}
 }
 
 // The core's options.
@@ -407,6 +427,25 @@ void optionsReadSaved(void) {
 	readLines(path, takeSaved);
 }
 
+// An option's shared value kept aside: as it was before this game's own, or for one defined since, as
+// the file had it, else its default.
+static const char* keptValue(int i) {
+	if (i < sharedOptionCount) {
+		return sharedOptions[i];
+	}
+	for (int s = 0; s < savedCount; ++s) {
+		if (!strcmp(savedKeys[s], options[i].key)) {
+			return savedValues[s];
+		}
+	}
+	return options[i].defaultValue;
+}
+
+// An option's shared value: the one kept aside while this game has its own, else its value.
+static const char* sharedValue(int i) {
+	return gameOwn ? keptValue(i) : options[i].value;
+}
+
 // The core's options to armgba.cfg, each with its name, values and default in a comment above it.
 void optionsWrite(void) {
 	if (!optionCount) {
@@ -425,9 +464,111 @@ void optionsWrite(void) {
 		for (int v = 0; v < o->valueCount; ++v) {
 			fprintf(f, "%s \"%s\"", v ? "," : "", o->values[v]);
 		}
-		fprintf(f, " (default \"%s\")\n%s = \"%s\"\n\n", o->defaultValue, o->key, o->value);
+		fprintf(f, " (default \"%s\")\n%s = \"%s\"\n\n", o->defaultValue, o->key, sharedValue(i));
 	}
 	fclose(f);
+	if (gameOwn) {
+		gameFileWrite();
+	}
+}
+
+// This game's file: every core option, then the controls.
+static void gameFileWrite(void) {
+	FILE* f = fopen(gameFile, "w");
+	if (!f) {
+		return;
+	}
+	fprintf(f, "# This game's own core options and controls; the Game tab's Use Shared Settings Again deletes them.\n");
+	for (int i = 0; i < optionCount; ++i) {
+		fprintf(f, "%s = \"%s\"\n", options[i].key, options[i].value);
+	}
+	fprintf(f, "pad_layout = 2\n");
+	for (int i = 0; i < (APP_STICK_KEYS ? KEYS : BUTTONS); ++i) {
+		fprintf(f, "key_%d = %d\npad_%d = %d\npadalt_%d = %d\n", i, settings.keys[i], i, settings.pad[i], i, settings.padAlt[i]);
+	}
+	for (int i = 0; i < PORTS; ++i) {
+		fprintf(f, "port_device_%d = %u\n", i + 1, settings.portDevices[i]);
+	}
+	fclose(f);
+}
+
+// The shared options and controls kept aside, or put back.
+static void keepShared(void) {
+	sharedOptionCount = optionCount;
+	for (int i = 0; i < optionCount; ++i) {
+		sharedOptions[i] = strdup(options[i].value);
+	}
+	memcpy(sharedKeys, settings.keys, sizeof(sharedKeys));
+	memcpy(sharedPad, settings.pad, sizeof(sharedPad));
+	memcpy(sharedPadAlt, settings.padAlt, sizeof(sharedPadAlt));
+	memcpy(sharedDevices, settings.portDevices, sizeof(sharedDevices));
+}
+
+static void putBackShared(void) {
+	for (int i = 0; i < optionCount; ++i) {
+		optionSet(&options[i], keptValue(i));
+	}
+	for (int i = 0; i < sharedOptionCount; ++i) {
+		free(sharedOptions[i]);
+	}
+	sharedOptionCount = 0;
+	memcpy(settings.keys, sharedKeys, sizeof(sharedKeys));
+	memcpy(settings.pad, sharedPad, sizeof(sharedPad));
+	memcpy(settings.padAlt, sharedPadAlt, sizeof(sharedPadAlt));
+	memcpy(settings.portDevices, sharedDevices, sizeof(sharedDevices));
+}
+
+// A line of a game's file: a core option, or a control.
+static void takeGameLine(const char* key, const char* value) {
+	struct Option* const o = optionFind(key);
+	if (o) {
+		optionSet(o, value);
+	} else if (!strncmp(key, "key_", 4) || !strncmp(key, "pad_", 4) || !strncmp(key, "padalt_", 7) || !strncmp(key, "port_device_", 12)) {
+		takeSetting(key, value);
+	}
+}
+
+void gameSettingsStart(const char* name) {
+	gameSettingsEnd();
+	snprintf(gameFile, sizeof(gameFile), "%s/games/%s.cfg", configDirectory, name);
+	FILE* const f = fopen(gameFile, "r");
+	if (!f) {
+		return;
+	}
+	fclose(f);
+	keepShared();
+	padLayout = 0;
+	readLines(gameFile, takeGameLine);
+	gameOwn = true;
+}
+
+void gameSettingsEnd(void) {
+	if (gameOwn) {
+		gameOwn = false;
+		putBackShared();
+	}
+	gameFile[0] = '\0';
+}
+
+bool gameSettingsOwn(void) {
+	return gameOwn;
+}
+
+void gameSettingsKeep(bool keep) {
+	if (keep && !gameOwn && gameFile[0]) {
+		char folder[FILE_SIZE];
+		snprintf(folder, sizeof(folder), "%s/games", configDirectory);
+		mkdir(folder, 0755);
+		keepShared();
+		gameOwn = true;
+		gameFileWrite();
+	} else if (!keep && gameOwn) {
+		remove(gameFile);
+		gameOwn = false;
+		putBackShared();
+		settingsWrite();
+		optionsWrite();
+	}
 }
 
 // A copy of the core's text, which it may not keep; NULL stays NULL.

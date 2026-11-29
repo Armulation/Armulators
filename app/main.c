@@ -1237,6 +1237,7 @@ void unloadGame(void) {
 	retro_unload_game();
 	hwStop();
 	retro_deinit();
+	gameSettingsEnd();
 	app.keyboard = NULL;
 	app.typing = false;
 	mouseFree();
@@ -1398,10 +1399,15 @@ bool loadGame(const char* path) {
 	chooseGameDataFolders(path);
 	retro_set_environment(environment);
 	retro_init();
+	// This game's own options and controls, before it loads, for options it reads only then.
+	char own[NAME_SIZE];
+	baseName(own, path);
+	gameSettingsStart(own);
 	struct retro_game_info game = { named, data, size, NULL };
 	if (!retro_load_game(&game)) {
 		free(data);
 		retro_deinit();
+		gameSettingsEnd();
 		osd("That game didn't load");
 		return false;
 	}
@@ -1494,9 +1500,11 @@ bool loadTogether(const struct retro_subsystem_info* with, char paths[][PATH_SIZ
 	chooseGameDataFolders(first);
 	retro_set_environment(environment);
 	retro_init();
+	gameSettingsStart(name);
 	loadedWith = with;
 	if (!retro_load_game_special(with->id, games, count)) {
 		retro_deinit();
+		gameSettingsEnd();
 		loadedWith = NULL;
 		for (unsigned i = 0; i < count; ++i) {
 			free(loadedData[i]);

@@ -1102,6 +1102,10 @@ static void coreOptionsMenu(void) {
 		addInfo("The core's options appear once it has started", "");
 		return;
 	}
+	if (gameSettingsOwn()) {
+		addInfo("This game's own options", "");
+		helpFor("Changes here are for this game alone. The Game tab's Use Shared Settings Again ends that.");
+	}
 	for (int c = 0; c < categoryCount; ++c) {
 		// Groups are on their category's page.
 		if (strchr(categories[c].key, '_')) {
@@ -1418,6 +1422,10 @@ static void openAlternates(int argument, int delta) {
 }
 
 static void padControlsMenu(void) {
+	if (gameSettingsOwn()) {
+		addInfo("This game's own controls", "");
+		helpFor("Changes here are for this game alone. The Game tab's Use Shared Settings Again ends that.");
+	}
 	padRows(false);
 	addItem("Alternates...", openAlternates, 0);
 	helpFor("A second button or stick direction for each, both working at once.");
@@ -2269,6 +2277,14 @@ static void generalTab(void) {
 }
 
 // Game: the game loaded, its states and cheats, and closing it.
+// Keep Settings for This Game (1) and Use Shared Settings Again (0).
+static void ownSettings(int keep, int delta) {
+	if (!delta) {
+		gameSettingsKeep(keep);
+		osd(keep ? "This game keeps its own options and controls" : "Back to the shared options and controls");
+	}
+}
+
 static void gameTab(void) {
 	char text[32];
 	if (!app.loaded) {
@@ -2307,6 +2323,14 @@ static void gameTab(void) {
 	helpFor("This game's cheats: add codes, load RetroArch cheat files, turn them on or off.");
 	addItem("Saves...", openSaves, 0);
 	helpFor("Backs up and loads saves; with no game, Save Manager sends and receives them.");
+	if (gameSettingsOwn()) {
+		addItem("Use Shared Settings Again", ownSettings, 0);
+		items[itemCount - 1].confirm = true;
+		helpFor("This game has its own core options and controls; this deletes them, and it goes back to the ones all games share.");
+	} else {
+		addItem("Keep Settings for This Game", ownSettings, 1);
+		helpFor("From now on this game has its own core options and controls: what you change while it runs is for it alone.");
+	}
 	addItem("Restart", restart, 0);
 	items[itemCount - 1].confirm = true;
 	helpFor("Starts the game again from the beginning; the game's own save is kept.");

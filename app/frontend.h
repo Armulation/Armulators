@@ -272,6 +272,12 @@ bool loadedTogether(void);
 const struct retro_controller_description* corePortDevices(unsigned port, unsigned* count);
 // Gives the core each port's device from the settings, as RetroArch does once a game has loaded.
 void portDevicesGive(void);
+// This game's own core options and controls (games/<name>.cfg): taken up as it loads when it has them,
+// the shared ones back as it closes; Keep starts them from the settings as they are, or deletes them.
+void gameSettingsStart(const char* name);
+void gameSettingsEnd(void);
+bool gameSettingsOwn(void);
+void gameSettingsKeep(bool keep);
 bool loadNoCartridge(void);
 void unloadGame(void);
 // The core's discs (libretro's disk control), when it has them; the members the older interface
