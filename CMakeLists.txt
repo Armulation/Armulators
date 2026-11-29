@@ -5,12 +5,12 @@ project(armulators C)
 add_library(armulators-emit INTERFACE)
 target_include_directories(armulators-emit INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/emit)
 
-# Pieces a libretro core shares: options, soft patches and worker threads.
+# Pieces a libretro core shares: options, soft patches, worker threads and stick calibration.
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
-add_library(armulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c)
+add_library(armulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c)
 target_include_directories(armulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
-target_link_libraries(armulators-libretro PUBLIC ZLIB::ZLIB Threads::Threads)
+target_link_libraries(armulators-libretro PUBLIC ZLIB::ZLIB Threads::Threads m)
 set_target_properties(armulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 # The version script that keeps a core's exports to retro_*.
 get_directory_property(ARMULATORS_PARENT PARENT_DIRECTORY)

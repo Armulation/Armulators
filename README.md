@@ -5,8 +5,9 @@ Code shared by armGBA and armN64.
 - `emit/a64`, `emit/x64`, `emit/a32`: header-only AArch64, x86-64 and ARMv7 code generators for the
   recompilers.
 - `libretro/`: libretro.h and what a libretro core needs beside its emulator: core options for new
-  and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS) and worker
-  threads (`workers`). `link.T` keeps a core's exports to `retro_*`.
+  and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS), worker
+  threads (`workers`) and stick calibration (`stick`), which learns how far a stick reaches all the
+  way round and evens it out to a circle. `link.T` keeps a core's exports to `retro_*`.
 - `vkgl/`: the GL that a core's GL renderer uses, done with Vulkan, its shaders compiled by glslang
   (`glslang.cmake`). The core builds it from a copy, with the Vulkan headers and glslang's sources;
   `libretro/libretro_vulkan.h` is libretro's Vulkan interface for it.
