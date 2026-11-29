@@ -586,6 +586,10 @@ static void makeGameTexture(unsigned width, unsigned height) {
 // Frames the core has drawn, for the frame rate shown.
 static unsigned framesDrawn;
 
+// Whether the last frame is the core's image, shown by gfx, rather than app.picture. pictureRead reads
+// it back.
+static bool gfxFrame;
+
 // The core's picture: to the game's texture, and kept for screenshots and recording.
 static void takePicture(const void* data, unsigned width, unsigned height, size_t pitch);
 
@@ -613,10 +617,11 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 		return;
 	}
 #ifdef APP_GFX
-	// If the core drew the frame with Vulkan on the app's device, its image is the picture. It's only read
-	// back when something needs it.
-	if (hwVulkan()) {
-		if (drawGfxCoreFrame((int) width, (int) height)) {
+	// If the core drew the frame with Vulkan on the app's device, or with GL in a context sharing gfx's,
+	// its image is the picture. It's only read back when something needs it.
+	if (hwVulkan() || hwGlFrame(width, height)) {
+		if (!hwVulkan() || drawGfxCoreFrame((int) width, (int) height)) {
+			gfxFrame = true;
 			pictureFormat(RETRO_PIXEL_FORMAT_XRGB8888);
 			app.gameWidth = (int) width, app.gameHeight = (int) height;
 			app.pictureStale = true;
@@ -652,6 +657,7 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 
 static void takePicture(const void* data, unsigned width, unsigned height, size_t pitch) {
 	if (app.hardwareTexture) { app.hardwareTexture = false; app.gameWidth = 0; }
+	gfxFrame = false;
 	// On Vulkan and OpenGL, draw-gfx.c owns the picture's texture.
 	bool const gpu = drawGfx();
 	if (gpu) {
@@ -685,8 +691,8 @@ bool pictureRead(void) {
 	if (!app.pictureStale) return app.picture != NULL;
 	bool read = false;
 #ifdef APP_GFX
-	// Read the app's image of the core's frame back into a picture of the same size.
-	if (hwVulkan()) {
+	// Read gfx's image of the core's frame back into a picture of the same size.
+	if (gfxFrame) {
 		size_t const pitch = (size_t) app.gameWidth * 4;
 		uint8_t* const picture = pitch && app.gameHeight ? realloc(app.picture, pitch * (size_t) app.gameHeight) : NULL;
 		if (picture) {

@@ -356,6 +356,9 @@ bool pictureRead(void);
 // (drawGfxCoreFrame) and are only read back when needed.
 bool hwEnvironment(unsigned command, void* data);
 bool hwVulkan(void);
+// With gfx's OpenGL driver, draws a GL core's frame from its texture. Returns false if the frame has to
+// be read back instead.
+bool hwGlFrame(unsigned width, unsigned height);
 void setPadForPort(void);
 void swapPlayers(int a, int b);
 const char* playerPadName(int port);

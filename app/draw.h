@@ -86,6 +86,10 @@ void drawGfxPictureDraw(SDL_Rect to, int filter);
 // recording reads every frame. drawGfxCoreDone lets go of the core's images before its context_destroy.
 const void* drawGfxCoreInterface(void);
 bool drawGfxCoreFrame(int width, int height);
+// On OpenGL, takes a GL core's frame as the picture. The frame is width by height of texture, which is
+// textureWidth by textureHeight and lives in a context that shares gfx's objects. bottomLeft means the
+// bottom row comes first. fence is the one the core put after drawing the frame.
+bool drawGfxGlFrame(unsigned texture, int textureWidth, int textureHeight, int width, int height, bool bottomLeft, void* fence);
 bool drawGfxCoreRead(void* pixels, bool keep);
 void drawGfxCoreDone(void);
 // For an emulator's effects on the picture (its pictureDrawGfx hook), drawn in passes of its own:

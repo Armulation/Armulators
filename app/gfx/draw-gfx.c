@@ -66,6 +66,14 @@ static struct {
 	GfxTexture* core;
 	int coreWidth, coreHeight;
 	bool showCore;
+	// The part of the core's image that holds its picture, as left, top, right and bottom in the texture's
+	// 0 to 1 range. A GL core's picture can be part of a larger texture, with its bottom row first. On
+	// OpenGL, glCore is the texture made from a GL core's texture, and glCoreName is which GL texture that
+	// is.
+	float coreUv[4];
+	GfxTexture* glCore;
+	unsigned glCoreName;
+	int glCoreWidth, glCoreHeight;
 	// How many pictures have been given, and how many of them an emulator's effects have taken.
 	unsigned pictures, picturesTaken;
 	GfxTexture* readTarget;
@@ -468,14 +476,18 @@ void drawGfxPicture(const void* pixels, int width, int height, int pitch, bool x
 	++V.pictures;
 }
 
-static void drawTexture(GfxTexture* texture, SDL_Rect to, int width, int height, int filter) {
+static const float wholeTexture[4] = { 0, 0, 1, 1 };
+
+// Draws the part of a picture's texture that uv gives into `to`, in a target of width by height, with
+// the filter.
+static void drawTexture(GfxTexture* texture, const float uv[4], SDL_Rect to, int width, int height, int filter) {
 	struct GfxState state = { .topology = GFX_TRIANGLE_STRIP };
 	state.specs[0] = filter == FILTER_SMOOTH ? 1 : filter == FILTER_SHARP_SMOOTH ? 2 : 0;
 	gfxUse(V.device, V.pictureProgram, &state);
 	float const constants[8] = {
 		2.0f * (float) to.x / (float) width - 1.0f, 2.0f * (float) to.y / (float) height - 1.0f,
 		2.0f * (float) (to.x + to.w) / (float) width - 1.0f, 2.0f * (float) (to.y + to.h) / (float) height - 1.0f,
-		0.0f, 0.0f, 1.0f, 1.0f,
+		uv[0], uv[1], uv[2], uv[3],
 	};
 	gfxConstants(V.device, constants, sizeof constants);
 	gfxBindTexture(V.device, 0, texture, (struct GfxSampler) { filter == FILTER_SHARP ? GFX_NEAREST : GFX_LINEAR, 0, 0 });
@@ -490,11 +502,11 @@ void drawGfxPictureDraw(SDL_Rect to, int filter) {
 	if (!texture || !V.width || !V.height || !screenPass()) {
 		return;
 	}
-	drawTexture(texture, to, V.width, V.height, filter);
+	drawTexture(texture, V.showCore ? V.coreUv : wholeTexture, to, V.width, V.height, filter);
 	V.image = NULL;
 }
 
-// ---- A core drawing with Vulkan
+// ---- A core drawing with Vulkan (or with GL, on OpenGL)
 
 const void* drawGfxCoreInterface(void) {
 	return V.device && !V.gl ? gfxVkFrontend(V.device) : NULL;
@@ -506,6 +518,33 @@ bool drawGfxCoreFrame(int width, int height) {
 		return false;
 	}
 	V.core = image, V.coreWidth = width, V.coreHeight = height;
+	memcpy(V.coreUv, wholeTexture, sizeof V.coreUv);
+	V.showCore = true;
+	++V.pictures;
+	return true;
+}
+
+bool drawGfxGlFrame(unsigned texture, int textureWidth, int textureHeight, int width, int height, bool bottomLeft, void* fence) {
+	if (!V.device || !V.gl || width < 1 || height < 1 || textureWidth < width || textureHeight < height) {
+		return false;
+	}
+	gfxGlWait(V.device, fence);
+	if (!V.glCore || V.glCoreName != texture || V.glCoreWidth != textureWidth || V.glCoreHeight != textureHeight) {
+		flush();
+		if (V.core == V.glCore) {
+			V.core = NULL, V.showCore = false;
+		}
+		gfxDestroyTexture(V.device, V.glCore);
+		V.glCore = gfxGlWrap(V.device, texture, textureWidth, textureHeight, GFX_FORMAT_RGBA8);
+		V.glCoreName = texture, V.glCoreWidth = textureWidth, V.glCoreHeight = textureHeight;
+		if (!V.glCore) {
+			return false;
+		}
+	}
+	V.core = V.glCore, V.coreWidth = width, V.coreHeight = height;
+	float const u = (float) width / (float) textureWidth, v = (float) height / (float) textureHeight;
+	float const uv[4] = { 0, bottomLeft ? v : 0, u, bottomLeft ? 0 : v };
+	memcpy(V.coreUv, uv, sizeof uv);
 	V.showCore = true;
 	++V.pictures;
 	return true;
@@ -534,7 +573,7 @@ bool drawGfxCoreRead(void* pixels, bool keep) {
 	if (V.readTarget && V.readback) {
 		struct GfxPass const pass = { .colors = { { V.readTarget, GFX_DISCARD, false, { 0, 0, 0, 0 } } } };
 		gfxBeginPass(V.device, &pass);
-		drawTexture(V.core, (SDL_Rect) { 0, 0, w, h }, w, h, FILTER_SHARP);
+		drawTexture(V.core, V.coreUv, (SDL_Rect) { 0, 0, w, h }, w, h, FILTER_SHARP);
 		gfxEndPass(V.device);
 		gfxReadTexture(V.device, V.readback, V.readTarget, 0, 0, w, h);
 		const void* data = gfxReadbackWait(V.device, V.readback);
@@ -564,8 +603,10 @@ GfxTexture* drawGfxPictureTexture(int* width, int* height, bool* fresh) {
 	*fresh = V.pictures != V.picturesTaken;
 	V.picturesTaken = V.pictures;
 	if (V.showCore) {
+		// An effect takes a whole picture with row 0 at the top. A GL core's picture is part of its texture
+		// and upside down, so it's drawn plainly instead.
 		*width = V.coreWidth, *height = V.coreHeight;
-		return V.core;
+		return memcmp(V.coreUv, wholeTexture, sizeof wholeTexture) ? NULL : V.core;
 	}
 	*width = V.picture ? V.picture->width : 0, *height = V.picture ? V.picture->height : 0;
 	return V.picture ? V.picture->gfx : NULL;
@@ -596,7 +637,7 @@ void drawGfxTexture(GfxTexture* texture, SDL_Rect to, int filter) {
 	if (!texture || !V.width || !V.height || !screenPass()) {
 		return;
 	}
-	drawTexture(texture, to, V.width, V.height, filter);
+	drawTexture(texture, wholeTexture, to, V.width, V.height, filter);
 	V.image = NULL;
 }
 
@@ -607,7 +648,10 @@ void drawGfxCoreDone(void) {
 	readFree();
 	V.core = NULL;
 	V.showCore = false;
-	if (!V.gl) {
+	if (V.gl) {
+		gfxDestroyTexture(V.device, V.glCore);
+		V.glCore = NULL, V.glCoreName = 0;
+	} else {
 		gfxVkCoreDone(V.device);
 	}
 }

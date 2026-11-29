@@ -17,6 +17,7 @@
 
 #include "draw.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pixels.h"
@@ -45,6 +46,7 @@ enum {
 	GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_TEXTURE_BINDING_2D = 0x8069,
 	GL_RENDERBUFFER_BINDING = 0x8CA7, GL_MAX_TEXTURE_SIZE = 0x0D33,
 	GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_COLOR_BUFFER_BIT = 0x4000,
+	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
 };
 
 static struct {
@@ -66,6 +68,9 @@ static struct {
 	void (*PixelStorei)(GLenum, GLint);
 	void (*ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 	void (*GetIntegerv)(GLenum, GLint*);
+	// Not in loadGl's names, because these are only needed to draw a core's frames from its texture.
+	void* (*FenceSync)(GLenum, unsigned);
+	void (*Flush)(void);
 } gl;
 
 static void (*blitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, unsigned, GLenum);
@@ -78,6 +83,9 @@ static struct retro_hw_render_callback hw;
 static bool asked;
 // Whether the core asked for Vulkan, and whether it has been told it has it (context_reset).
 static bool vulkan, vulkanStarted;
+// Whether the core's GL context shares gfx's, so its frames are drawn from its texture, and that
+// texture's size.
+static bool direct;
 static SDL_GLContext context;
 static int depth;
 static GLuint framebuffer, color, depthBuffer;
@@ -98,6 +106,8 @@ static bool loadGl(void) {
 	}
 	blitFramebuffer = (void*) SDL_GL_GetProcAddress("glBlitFramebuffer");
 	finish = (void*) SDL_GL_GetProcAddress("glFinish");
+	gl.FenceSync = (void*) SDL_GL_GetProcAddress("glFenceSync");
+	gl.Flush = (void*) SDL_GL_GetProcAddress("glFlush");
 	return found;
 }
 
@@ -294,6 +304,10 @@ bool hwResize(const struct retro_game_geometry* geometry) {
 void hwStop(void) {
 #ifdef APP_GFX
 	// Before the core frees its images, the GPU has to be done with them and gfx has to let go of them.
+	if (direct) {
+		drawGfxCoreDone();
+		direct = false;
+	}
 	if (vulkanStarted) {
 		drawGfxCoreDone();
 		if (hw.context_destroy) {
@@ -356,11 +370,26 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, (int) major);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, (int) minor);
 	}
+	// Under gfx's OpenGL driver, the core's context shares gfx's context's objects when it can (the same
+	// kind of GL, so GLES with GLES), and its frames are drawn from its texture without a copy. Under SDL's
+	// renderer it shares the renderer's context, for hwPresent. Otherwise it stands alone and its frames
+	// are read back.
 	int wasSharing = 0;
 	SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &wasSharing);
+	direct = false;
+#ifdef APP_GFX
+	if (gfxGl()) {
+		drawGfxCurrent();
+		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+		context = SDL_GL_CreateContext(app.window);
+		direct = context != NULL;
+	}
+#endif
 	presentationContext = gfxGl() ? NULL : SDL_GL_GetCurrentContext();
-	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, presentationContext != NULL);
-	context = SDL_GL_CreateContext(app.window);
+	if (!context) {
+		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, presentationContext != NULL);
+		context = SDL_GL_CreateContext(app.window);
+	}
 	if (!context && presentationContext) {
 		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
 		presentationContext = NULL;
@@ -387,6 +416,9 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 	}
 	blitFramebuffer = (void*) SDL_GL_GetProcAddress("glBlitFramebuffer");
 	finish = (void*) SDL_GL_GetProcAddress("glFinish");
+	if (direct) {
+		fprintf(stderr, APP_ID ": OpenGL: the core's frames are drawn from its texture, not copied\n");
+	}
 	if (hw.context_reset) {
 		hw.context_reset();
 	}
@@ -435,6 +467,27 @@ bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height) {
 	}
 	gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 	return ready;
+}
+
+// When the core shares gfx's GL context, hands over the frame the core drew as it is, with a fence after
+// it, to be drawn from its texture. Its rows stay as GL drew them, bottom first unless the core said
+// otherwise. The core's context is made current again afterwards. Returns false when the frame has to
+// go through the CPU instead.
+bool hwGlFrame(unsigned width, unsigned height) {
+#ifdef APP_GFX
+	if (!direct || !context || !gl.FenceSync || !gl.Flush) {
+		return false;
+	}
+	void* const fence = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	gl.Flush();
+	release();
+	bool const shown = drawGfxGlFrame(color, (int) framebufferWidth, (int) framebufferHeight, (int) width, (int) height, hw.bottom_left_origin, fence);
+	SDL_GL_MakeCurrent(app.window, context);
+	return shown;
+#else
+	(void) width, (void) height;
+	return false;
+#endif
 }
 
 // The frame the core drew, as XRGB8888 rows from the top (pitch width * 4), with the core's context
