@@ -9,6 +9,7 @@
 #include "frontend.h"
 
 #include "draw.h"
+#include "app-hooks.h"
 
 #include <stdlib.h>
 
@@ -37,6 +38,10 @@ bool drawStart(void) {
 void drawStop(void) {
 #ifdef APP_VULKAN
 	if (vulkan) {
+		// Let the emulator's effects free what they made on the device.
+		if (appHooks.rendererGoing) {
+			appHooks.rendererGoing();
+		}
 		drawVkStop();
 		vulkan = false;
 	}

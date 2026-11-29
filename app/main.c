@@ -1712,7 +1712,9 @@ static void present(void) {
 		app.pictureRect = to;
 #ifdef APP_VULKAN
 		if (vulkan) {
-			drawVkPictureDraw(to, settings.filter);
+			if (!appHooks.pictureDrawVk || !appHooks.pictureDrawVk(to)) {
+				drawVkPictureDraw(to, settings.filter);
+			}
 		} else
 #endif
 		if (appHooks.pictureDraw) {

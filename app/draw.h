@@ -53,6 +53,8 @@ void drawGeometry(const SDL_Vertex* vertices, int count, const int* indices, int
 void drawClip(const SDL_Rect* clip);
 
 #ifdef APP_VULKAN
+#include "gfx.h"
+
 // vk/draw-vk.c, which draw.c calls into.
 bool drawVkStart(void);
 void drawVkStop(void);
@@ -80,4 +82,20 @@ const void* drawVkCoreInterface(void);
 bool drawVkCoreFrame(int width, int height);
 bool drawVkCoreRead(void* pixels, bool keep);
 void drawVkCoreDone(void);
+// For an emulator's effects on the picture (its pictureDrawVk hook), drawn in passes of its own:
+// - drawVkEffects ends the window's pass and returns the device, for passes into the effect's own
+//   textures.
+// - drawVkPictureTexture returns the picture's texture and size, and whether it's a new picture since
+//   the last call. Ghosting should move on once per picture, however often the window is drawn.
+// - drawVkProgram makes a program from the effect's fragment shader (leave info's vertex empty). It
+//   draws over a square whose `at` (location 0) runs 0 to 1 from the top left, with a picture's row 0
+//   at the top.
+// - drawVkScreen opens the window's pass again, with the square covering `to`, for the last pass.
+// - Or drawVkTexture draws one of the effect's own textures into `to` the way the picture is drawn,
+//   with the filter.
+GfxDevice* drawVkEffects(void);
+GfxTexture* drawVkPictureTexture(int* width, int* height, bool* fresh);
+GfxProgram* drawVkProgram(const struct GfxProgramInfo* info);
+bool drawVkScreen(SDL_Rect to);
+void drawVkTexture(GfxTexture* texture, SDL_Rect to, int filter);
 #endif

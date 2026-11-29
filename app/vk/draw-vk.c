@@ -21,6 +21,7 @@
 
 #include "draw.frag.h"
 #include "draw.vert.h"
+#include "effect.vert.h"
 #include "picture.frag.h"
 #include "picture.vert.h"
 
@@ -40,8 +41,11 @@ static struct {
 	int width, height;
 	bool stale;
 	// This frame's image, or NULL when there's nothing to draw into because the window has shrunk to
-	// nothing.
+	// nothing. passOpen says whether its pass is open, and passUsed whether it has been opened this frame.
+	// The pass opens on the first draw into the image, so an emulator's effects can draw into their own
+	// textures first.
 	GfxTexture* target;
+	bool passOpen, passUsed;
 	// The batch: its vertices and indices, its image, and the clip it's drawn in.
 	struct Vertex* vertices;
 	uint16_t* indices;
@@ -56,6 +60,8 @@ static struct {
 	GfxTexture* core;
 	int coreWidth, coreHeight;
 	bool showCore;
+	// How many pictures have been given, and how many of them an emulator's effects have taken.
+	unsigned pictures, picturesTaken;
 	GfxTexture* readTarget;
 	GfxReadback* readback;
 	int readWidth, readHeight;
@@ -185,11 +191,26 @@ void drawVkImageFree(DrawImage* image) {
 
 // ---- The batch
 
+// Opens the window's pass if it isn't open. The first opening in a frame clears the image, and later
+// ones keep what's there.
+static bool screenPass(void) {
+	if (!V.target) {
+		return false;
+	}
+	if (!V.passOpen) {
+		struct GfxPass const pass = { .colors = { { V.target, V.passUsed ? GFX_LOAD : GFX_CLEAR, false, { 0, 0, 0, 1 } } } };
+		gfxBeginPass(V.device, &pass);
+		V.passOpen = V.passUsed = true;
+	}
+	return true;
+}
+
 static void flush(void) {
-	if (!V.indexCount || !V.target) {
+	if (!V.indexCount || !screenPass()) {
 		V.vertexCount = V.indexCount = 0;
 		return;
 	}
+	gfxViewport(V.device, 0, 0, (float) V.width, (float) V.height);
 	GfxRef vertices, indices;
 	void* v = gfxStream(V.device, (size_t) V.vertexCount * sizeof(struct Vertex), 4, &vertices);
 	void* i = gfxStream(V.device, (size_t) V.indexCount * sizeof(uint16_t), 4, &indices);
@@ -320,21 +341,19 @@ void drawVkFrameBegin(void) {
 		V.stale = !gfxVkSwapchain(V.device, width, height, settings.vsync);
 		V.target = V.stale ? NULL : gfxVkAcquire(V.device);
 	}
-	if (V.target) {
-		struct GfxPass const pass = { .colors = { { V.target, GFX_CLEAR, false, { 0, 0, 0, 1 } } } };
-		gfxBeginPass(V.device, &pass);
-	}
+	V.passOpen = V.passUsed = false;
 	V.clipped = false;
 	V.image = NULL;
 }
 
 void drawVkFrameEnd(void) {
 	flush();
-	if (V.target) {
+	if (screenPass()) {
 		gfxEndPass(V.device);
 		V.stale = !gfxVkPresent(V.device);
 	}
 	V.target = NULL;
+	V.passOpen = false;
 }
 
 void drawVkPicture(const void* pixels, int width, int height, int pitch, bool xrgb) {
@@ -357,6 +376,7 @@ void drawVkPicture(const void* pixels, int width, int height, int pitch, bool xr
 	}
 	drawVkImageUpload(V.picture, pixels, pitch);
 	V.showCore = false;
+	++V.pictures;
 }
 
 static void drawTexture(GfxTexture* texture, SDL_Rect to, int width, int height, int filter) {
@@ -370,6 +390,7 @@ static void drawTexture(GfxTexture* texture, SDL_Rect to, int width, int height,
 	};
 	gfxConstants(V.device, constants, sizeof constants);
 	gfxBindTexture(V.device, 0, texture, (struct GfxSampler) { filter == FILTER_SHARP ? GFX_NEAREST : GFX_LINEAR, 0, 0 });
+	gfxViewport(V.device, 0, 0, (float) width, (float) height);
 	gfxScissor(V.device, 0, 0, width, height);
 	gfxDraw(V.device, 4, 0);
 }
@@ -377,7 +398,7 @@ static void drawTexture(GfxTexture* texture, SDL_Rect to, int width, int height,
 void drawVkPictureDraw(SDL_Rect to, int filter) {
 	flush();
 	GfxTexture* const texture = V.showCore ? V.core : V.picture ? V.picture->gfx : NULL;
-	if (!V.target || !texture || !V.width || !V.height) {
+	if (!texture || !V.width || !V.height || !screenPass()) {
 		return;
 	}
 	drawTexture(texture, to, V.width, V.height, filter);
@@ -397,6 +418,7 @@ bool drawVkCoreFrame(int width, int height) {
 	}
 	V.core = image, V.coreWidth = width, V.coreHeight = height;
 	V.showCore = true;
+	++V.pictures;
 	return true;
 }
 
@@ -436,6 +458,57 @@ bool drawVkCoreRead(void* pixels, bool keep) {
 		readFree();
 	}
 	return read;
+}
+
+// ---- An emulator's effects
+
+GfxDevice* drawVkEffects(void) {
+	flush();
+	if (V.passOpen) {
+		gfxEndPass(V.device);
+		V.passOpen = false;
+	}
+	return V.device;
+}
+
+GfxTexture* drawVkPictureTexture(int* width, int* height, bool* fresh) {
+	*fresh = V.pictures != V.picturesTaken;
+	V.picturesTaken = V.pictures;
+	if (V.showCore) {
+		*width = V.coreWidth, *height = V.coreHeight;
+		return V.core;
+	}
+	*width = V.picture ? V.picture->width : 0, *height = V.picture ? V.picture->height : 0;
+	return V.picture ? V.picture->gfx : NULL;
+}
+
+GfxProgram* drawVkProgram(const struct GfxProgramInfo* info) {
+	struct GfxProgramInfo program = *info;
+	program.vertex = (struct GfxCode) { effect_vert, sizeof effect_vert };
+	return gfxCreateProgram(V.device, &program);
+}
+
+bool drawVkScreen(SDL_Rect to) {
+	if (!screenPass() || to.w < 1 || to.h < 1) {
+		return false;
+	}
+	gfxViewport(V.device, (float) to.x, (float) to.y, (float) to.w, (float) to.h);
+	int const x0 = SDL_max(to.x, 0), y0 = SDL_max(to.y, 0), x1 = SDL_min(to.x + to.w, V.width), y1 = SDL_min(to.y + to.h, V.height);
+	if (x1 <= x0 || y1 <= y0) {
+		return false;
+	}
+	gfxScissor(V.device, x0, y0, x1 - x0, y1 - y0);
+	V.image = NULL;
+	return true;
+}
+
+void drawVkTexture(GfxTexture* texture, SDL_Rect to, int filter) {
+	flush();
+	if (!texture || !V.width || !V.height || !screenPass()) {
+		return;
+	}
+	drawTexture(texture, to, V.width, V.height, filter);
+	V.image = NULL;
 }
 
 void drawVkCoreDone(void) {
