@@ -433,6 +433,17 @@ GfxTexture* gfxGlWrap(GfxDevice* device, unsigned texture, int width, int height
 	return (GfxTexture*) t;
 }
 
+unsigned gfxGlTexture(GfxTexture* texture) {
+	return texture ? GGL_TEX(texture)->name : 0;
+}
+
+void* gfxGlFence(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	GLsync const fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	d->gl.Flush();
+	return fence;
+}
+
 void gfxGlWait(GfxDevice* device, void* fence) {
 	struct GglDev* d = GGL(device);
 	if (fence) {

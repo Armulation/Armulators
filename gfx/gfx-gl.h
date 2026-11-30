@@ -47,6 +47,13 @@ GfxTexture* gfxGlWrap(GfxDevice* device, unsigned texture, int width, int height
 // Makes the device's next commands wait on the GPU for a fence (a GLsync) that another sharing context
 // set after drawing what they use. The fence is deleted.
 void gfxGlWait(GfxDevice* device, void* fence);
+// The other direction: a texture's GL name, for a context that shares the device's objects to read. That
+// can be a libretro frontend's context, when the renderer has its own context on a thread of its own. An
+// RGBA8 texture holds its bytes as gfx has them, row 0 first. The other context must first wait
+// (glWaitSync) for gfxGlFence's fence, which is set after the commands so far and flushed. The other
+// context deletes the fence.
+unsigned gfxGlTexture(GfxTexture* texture);
+void* gfxGlFence(GfxDevice* device);
 
 // Returns the context's version (3.1 is 31) and sets es for GLES rather than desktop GL.
 int gfxGlVersion(GfxDevice* device, bool* es);
