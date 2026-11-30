@@ -437,6 +437,7 @@ void gglDestroyTexture(GfxDevice* device, GfxTexture* texture);
 void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch);
 void gglCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height);
 void gglBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter);
+void gglResolveTexture(GfxDevice* device, GfxTexture* to, GfxTexture* from, int x, int y, int width, int height);
 void gglClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]);
 GfxReadback* gglCreateReadback(GfxDevice* device, size_t size);
 void gglDestroyReadback(GfxDevice* device, GfxReadback* readback);

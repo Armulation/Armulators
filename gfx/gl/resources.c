@@ -538,6 +538,21 @@ void gglBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxT
 	blit(GGL(device), GGL_TEX(to), toRect, GGL_TEX(from), fromRect, filter == GFX_LINEAR ? GL_LINEAR : GL_NEAREST);
 }
 
+// GL's blit from a multisampled framebuffer resolves it.
+void gglResolveTexture(GfxDevice* device, GfxTexture* to, GfxTexture* from, int x, int y, int width, int height) {
+	struct GglTex *a = GGL_TEX(to), *b = GGL_TEX(from);
+	if (!gfxFormatBytes(a->format) || a->format != b->format || a->swizzled != b->swizzled || b->samples < 2 || a->samples > 1) {
+		gfxFail(device, "a resolve from a multisampled color texture to one of one sample and its format");
+		return;
+	}
+	if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > a->width || y + height > a->height || x + width > b->width || y + height > b->height) {
+		gfxFail(device, "a resolve outside its textures");
+		return;
+	}
+	int const rect[4] = { x, y, width, height };
+	blit(GGL(device), a, rect, b, rect, GL_NEAREST);
+}
+
 void gglClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]) {
 	struct GglDev* d = GGL(device);
 	struct GglTex* t = GGL_TEX(texture);

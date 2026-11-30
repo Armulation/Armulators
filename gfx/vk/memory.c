@@ -480,6 +480,23 @@ void gvkBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxT
 	                   filter == GFX_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }
 
+void gvkResolveTexture(GfxDevice* device, GfxTexture* to, GfxTexture* from, int x, int y, int width, int height) {
+	struct VkDev* d = DEV(device);
+	struct VkTex *a = TEX(to), *b = TEX(from);
+	if (!gfxFormatBytes(a->format) || a->vkFormat != b->vkFormat || b->samples < 2 || a->samples > 1 || ((a->usage | b->usage) & GFX_TEXTURE_TRANSIENT)) {
+		gfxFail(device, "a resolve from a multisampled color texture to one of one sample and its format");
+		return;
+	}
+	if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > a->width || y + height > a->height || x + width > b->width || y + height > b->height) {
+		gfxFail(device, "a resolve outside its textures");
+		return;
+	}
+	VkCommandBuffer cb = copying(d, a, b);
+	VkImageResolve const region = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { x, y, 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { x, y, 0 },
+		                            { (uint32_t) width, (uint32_t) height, 1 } };
+	d->vk.CmdResolveImage(cb, b->image, b->layout, a->image, a->layout, 1, &region);
+}
+
 void gvkClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]) {
 	struct VkDev* d = DEV(device);
 	struct VkTex* t = TEX(texture);

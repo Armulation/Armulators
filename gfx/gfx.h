@@ -176,6 +176,9 @@ void gfxCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
                     int height);
 // Copies a rectangle (x, y, width, height) of one color texture into a rectangle of another, scaling it.
 void gfxBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter);
+// Resolves a rectangle of a multisampled color texture into the same rectangle of a single-sample
+// texture of the same format, averaging each pixel's samples.
+void gfxResolveTexture(GfxDevice* device, GfxTexture* to, GfxTexture* from, int x, int y, int width, int height);
 // Clears a whole texture to value: red, green, blue and alpha, or depth then stencil.
 void gfxClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]);
 

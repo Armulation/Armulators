@@ -168,6 +168,41 @@ static void testClear(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyTexture(d, t);
 }
 
+// Draws into a multisampled target and resolves it. A quad makes half of it red and the rest keeps the
+// clear's blue. Then part of it is resolved again after another draw, and the rest must stay as it was.
+static void testResolve(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	int const samples = gfxCaps(d)->maxSamples >= 4 ? 4 : gfxCaps(d)->maxSamples;
+	if (samples < 2) {
+		return;
+	}
+	GfxTexture* ms = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET, samples });
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	CHECK(ms && t, "no multisampled target: %s", gfxError(d));
+	struct GfxState const s = colorState();
+	beginCleared(d, ms, 0, 0, 1, 1);
+	gfxUse(d, p->color, &s);
+	depthOf(d, 0.0f);
+	quad(d, -1, -1, 0, 1, 0xff0000ffu, false);
+	gfxEndPass(d);
+	gfxResolveTexture(d, t, ms, 0, 0, W, H);
+	const uint8_t* px = readAll(d, r, t, W, H);
+	CHECK(px && pixel(px, W, 16, 32) == 0xff0000ffu && pixel(px, W, 48, 32) == 0x0000ffffu, "resolved: %08x %08x", px ? pixel(px, W, 16, 32) : 0,
+	      px ? pixel(px, W, 48, 32) : 0);
+	// Draw green over all of it, and resolve only the right side of the bottom half.
+	struct GfxPass const again = { .colors = { { ms, GFX_LOAD, false, { 0 } } } };
+	gfxBeginPass(d, &again);
+	gfxUse(d, p->color, &s);
+	depthOf(d, 0.0f);
+	quad(d, -1, -1, 1, 1, 0xff00ff00u, false);
+	gfxEndPass(d);
+	gfxResolveTexture(d, t, ms, W / 2, H / 2, W / 2, H / 2);
+	px = readAll(d, r, t, W, H);
+	CHECK(px && pixel(px, W, 16, 8) == 0xff0000ffu && pixel(px, W, 48, 8) == 0x0000ffffu && pixel(px, W, 48, 56) == 0xff00ff00u, "resolved again: %08x %08x %08x",
+	      px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0, px ? pixel(px, W, 48, 56) : 0);
+	gfxDestroyTexture(d, ms);
+	gfxDestroyTexture(d, t);
+}
+
 static void testTriangles(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
 	struct GfxState const s = colorState();
@@ -669,7 +704,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testClearRect, testCopies, testFrames,
-			testPrepare, testDynamic, testMemory, testTimers,
+			testPrepare, testDynamic, testMemory, testTimers, testResolve,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 			tests[i](d, &p, r);
@@ -752,7 +787,7 @@ static void runGl(const char* name, bool es) {
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory, testTimers,
+				testCopies, testFrames, testMemory, testTimers, testResolve,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);

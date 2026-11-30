@@ -31,6 +31,8 @@
 	  (d, to, toX, toY, from, fromX, fromY, width, height))                                                                   \
 	V(BlitTexture, (GfxDevice * d, GfxTexture * to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter), \
 	  (d, to, toRect, from, fromRect, filter))                                                                                \
+	V(ResolveTexture, (GfxDevice * d, GfxTexture * to, GfxTexture * from, int x, int y, int width, int height),               \
+	  (d, to, from, x, y, width, height))                                                                                     \
 	V(ClearTexture, (GfxDevice * d, GfxTexture * texture, const float value[4]), (d, texture, value))                        \
 	R(GfxProgram*, CreateProgram, (GfxDevice * d, const struct GfxProgramInfo* info), (d, info))                            \
 	V(DestroyProgram, (GfxDevice * d, GfxProgram * program), (d, program))                                                   \

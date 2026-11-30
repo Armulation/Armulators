@@ -77,7 +77,7 @@ enum {
 	X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed)    \
 	X(CmdDispatch) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetStencilReference) X(CmdSetDepthBias)     \
 	X(CmdClearAttachments) X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer)             \
-	X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CreateSemaphore) X(DestroySemaphore)  \
+	X(CmdCopyImage) X(CmdBlitImage) X(CmdResolveImage) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CreateSemaphore) X(DestroySemaphore)     \
 	X(GetFenceStatus) X(CreateQueryPool) X(DestroyQueryPool) X(CmdResetQueryPool) X(CmdWriteTimestamp) X(GetQueryPoolResults)
 #define GFX_VK_DEVICE_OPTIONAL(X)                                                                                            \
 	X(CmdPushDescriptorSetKHR) X(CmdBeginRendering) X(CmdEndRendering) X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask)  \
@@ -462,6 +462,7 @@ GfxTexture* gvkCreateTexture(GfxDevice* device, const struct GfxTextureInfo* inf
 void gvkDestroyTexture(GfxDevice* device, GfxTexture* texture);
 void gvkUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch);
 void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height);
+void gvkResolveTexture(GfxDevice* device, GfxTexture* to, GfxTexture* from, int x, int y, int width, int height);
 void gvkBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter);
 void gvkClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]);
 struct GfxMemoryUse gvkMemoryUse(GfxDevice* device);

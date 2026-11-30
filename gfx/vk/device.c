@@ -830,6 +830,7 @@ static const struct GfxBackend backend = {
 	.UploadTexture = gvkUploadTexture,
 	.CopyTexture = gvkCopyTexture,
 	.BlitTexture = gvkBlitTexture,
+	.ResolveTexture = gvkResolveTexture,
 	.ClearTexture = gvkClearTexture,
 	.CreateProgram = gvkCreateProgram,
 	.DestroyProgram = gvkDestroyProgram,
