@@ -126,4 +126,13 @@ function(armulators_app TARGET)
 	target_include_directories(${TARGET} PRIVATE ${app} ${ARG_INCLUDES} ${SDL2_INCLUDE_DIR} ${out})
 	target_link_libraries(${TARGET} ${ARG_LIBS} armulators-libretro armulators-rcheevos ${archive} ${SDL2_LIBRARY} m z ${CMAKE_DL_LIBS})
 	target_compile_options(${TARGET} PRIVATE -O2)
+	# The callback test keeps only its frame path; the rest of the app is discarded.
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TARGET app-pixel-format-test)
+		add_executable(app-pixel-format-test EXCLUDE_FROM_ALL ${app}/../tests/app-pixel-format.c)
+		target_include_directories(app-pixel-format-test PRIVATE $<TARGET_PROPERTY:${TARGET},INCLUDE_DIRECTORIES>
+			${deps}/rcheevos/include ${deps}/rcheevos/src ${deps}/libretro-common/include)
+		target_compile_options(app-pixel-format-test PRIVATE -O2 -ffunction-sections -fdata-sections)
+		target_link_options(app-pixel-format-test PRIVATE -Wl,--gc-sections)
+		target_link_libraries(app-pixel-format-test PRIVATE ${SDL2_LIBRARY} m)
+	endif()
 endfunction()

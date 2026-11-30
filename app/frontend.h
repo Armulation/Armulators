@@ -210,7 +210,7 @@ struct App {
 	SDL_Renderer* renderer;
 	SDL_Texture* game;
 	int gameWidth, gameHeight;
-	enum retro_pixel_format format;
+	enum retro_pixel_format format;  // the displayed picture's format (hardware readback is XRGB8888)
 	struct retro_game_geometry geometry;
 	// Where the game's picture was last drawn, in the renderer's pixels.
 	SDL_Rect pictureRect;

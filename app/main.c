@@ -26,6 +26,18 @@
 #include <lists/string_list.h>
 
 struct App app = { .format = RETRO_PIXEL_FORMAT_0RGB1555, .avEnable = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO, .slot = 0, .frameRate = FRAME_RATE, .soundRate = AUDIO_RATE };
+static enum retro_pixel_format softwareFormat = RETRO_PIXEL_FORMAT_0RGB1555;
+
+static void pictureFormat(enum retro_pixel_format format) {
+	if (app.format == format) return;
+	app.format = format;
+	app.gameWidth = 0;
+}
+
+static void setSoftwareFormat(enum retro_pixel_format format) {
+	softwareFormat = format;
+	pictureFormat(format);
+}
 
 char configDirectory[PATH_SIZE];
 char systemDirectory[PATH_SIZE];
@@ -467,8 +479,7 @@ static bool environment(unsigned command, void* data) {
 		if (format != RETRO_PIXEL_FORMAT_RGB565 && format != RETRO_PIXEL_FORMAT_XRGB8888) {
 			return false;
 		}
-		app.format = format;
-		app.gameWidth = 0;
+		setSoftwareFormat(format);
 		return true;
 	}
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
@@ -569,6 +580,7 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 	++framesDrawn;
 	if (data != RETRO_HW_FRAME_BUFFER_VALID) {
 		if (data) {
+			pictureFormat(softwareFormat);
 			takePicture(data, width, height, pitch);
 		}
 		return;
@@ -577,6 +589,9 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 	data = hwRead(width, height);
 	if (data) {
 		hwEnd();
+		// hwRead always returns XRGB8888, independently of the core's software
+		// format. Reading it as RGB565 doubles pixels and corrupts their colors.
+		pictureFormat(RETRO_PIXEL_FORMAT_XRGB8888);
 		takePicture(data, width, height, width * 4);
 		hwBegin();
 	}
