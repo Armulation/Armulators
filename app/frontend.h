@@ -11,6 +11,7 @@
 
 #include "app-info.h"
 #include "libretro.h"
+#include "../libretro/vulkan-present.h"
 
 #include <SDL.h>
 #include <stdbool.h>
@@ -222,6 +223,8 @@ struct App {
 	size_t picturePitch;
 	// The game's texture scales smoothly (the Smooth filter), as it was made.
 	bool gameSmooth;
+	bool hardwareTexture;
+	bool pictureStale;
 	bool loaded;
 	// The core saves states (its state size isn't 0), which states, rewind, run-ahead and netplay need.
 	bool states;
@@ -314,11 +317,32 @@ bool hwVulkanResize(const struct retro_game_geometry* geometry);
 bool hwVulkanRunning(void);
 void hwVulkanStop(void);
 const void* hwVulkanRead(unsigned width, unsigned height);
+const void* hwVulkanReadFrame(unsigned width, unsigned height, bool buffered);
 void hwStop(void);
 void hwBegin(void);
 void hwEnd(void);
 bool hwRunning(void);
 const void* hwRead(unsigned width, unsigned height);
+const void* hwReadFrame(unsigned width, unsigned height, bool buffered);
+bool hwCanPresent(void);
+bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height);
+struct HwSharedImage {
+	uint64_t id;
+	int fd;
+	unsigned width, height;
+	uint64_t offset, pitch, serial;
+};
+bool hwSharedStart(void);
+void hwSharedStop(void);
+bool hwSharedReady(void);
+bool hwSharedPresent(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image);
+bool hwVulkanCanPresent(void);
+bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height);
+void hwVulkanRendererReady(void);
+void hwRendererGoing(void);
+void hwRendererReady(void);
+// Download a hardware picture only when screenshots, states or recording need it.
+bool pictureRead(void);
 void setPadForPort(void);
 void swapPlayers(int a, int b);
 const char* playerPadName(int port);

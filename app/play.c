@@ -351,6 +351,7 @@ void runAheadFrame(void) {
 
 // The picture as 8-bit RGB, from the core's RGB565 or XRGB8888.
 static uint8_t* pictureRgb(void) {
+	if (!pictureRead()) return NULL;
 	int const w = app.gameWidth, h = app.gameHeight;
 	uint8_t* rgb = malloc((size_t) w * h * 3);
 	if (!rgb) {

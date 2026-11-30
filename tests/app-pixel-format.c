@@ -8,17 +8,26 @@
 struct Settings settings;
 const struct AppHooks appHooks = { 0 };
 static const uint32_t hardwarePixels[] = { 0xFFFF0000, 0xFF00FF00 };
-const void* hwRead(unsigned width, unsigned height) { return hardwarePixels; }
+static unsigned downloads, directCopies, recordedFrames;
+static bool directAvailable, isRecording;
+const void* hwRead(unsigned width, unsigned height) { downloads++; return hardwarePixels; }
+const void* hwReadFrame(unsigned width, unsigned height, bool buffered) { return hwRead(width, height); }
 void hwBegin(void) {}
 void hwEnd(void) {}
+bool hwCanPresent(void) { return directAvailable; }
+bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height) {
+	const uint8_t rgba[] = { 255, 0, 0, 255, 0, 255, 0, 255 };
+	directCopies++;
+	return SDL_UpdateTexture(texture, NULL, rgba, 8) == 0;
+}
 static bool resizeAllowed = true;
 static unsigned resizedWidth, resizedHeight;
 bool hwResize(const struct retro_game_geometry* geometry) {
 	resizedWidth = geometry->max_width; resizedHeight = geometry->max_height;
 	return resizeAllowed;
 }
-bool recording(void) { return false; }
-void recordVideo(const void* data, unsigned width, unsigned height, size_t pitch) {}
+bool recording(void) { return isRecording; }
+void recordVideo(const void* data, unsigned width, unsigned height, size_t pitch) { recordedFrames++; }
 
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "FAIL: %s (%s)\n", message, SDL_GetError()); exit(1); } } while (0)
 
@@ -59,6 +68,24 @@ int main(void) {
 	setSoftwareFormat(RETRO_PIXEL_FORMAT_XRGB8888);
 	videoRefresh(hardwarePixels, 2, 1, 8);
 	checkTexture(SDL_PIXELFORMAT_ARGB8888);
+	directAvailable = true;
+	unsigned before = downloads;
+	videoRefresh(RETRO_HW_FRAME_BUFFER_VALID, 2, 1, 0);
+	CHECK(app.hardwareTexture && app.pictureStale && directCopies == 1 && downloads == before,
+		"direct presentation skips per-frame CPU downloads");
+	checkTexture(SDL_PIXELFORMAT_RGBA32);
+	CHECK(pictureRead() && !app.pictureStale && downloads == before + 1 &&
+		!memcmp(app.picture, hardwarePixels, sizeof hardwarePixels), "screenshot readback downloads the current hardware frame on demand");
+	videoRefresh(NULL, 2, 1, 0);
+	checkTexture(SDL_PIXELFORMAT_RGBA32);
+	isRecording = true;
+	videoRefresh(RETRO_HW_FRAME_BUFFER_VALID, 2, 1, 0);
+	CHECK(!app.hardwareTexture && recordedFrames == 1, "recording keeps CPU frame delivery");
+	checkTexture(SDL_PIXELFORMAT_ARGB8888);
+	isRecording = false;
+	setSoftwareFormat(RETRO_PIXEL_FORMAT_RGB565);
+	videoRefresh(softwarePixels, 2, 1, 4);
+	checkTexture(SDL_PIXELFORMAT_RGB565);
 	SDL_DestroyTexture(app.game);
 	SDL_DestroyRenderer(app.renderer);
 	SDL_FreeSurface(surface);

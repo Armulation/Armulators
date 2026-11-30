@@ -48,6 +48,21 @@ int main(void) {
 		}
 
 		CHECK(!hwRead(geometry.max_width + 1, geometry.max_height), "reject readback outside allocated framebuffer");
+		CHECK(hwCanPresent(), "core context shares SDL texture objects");
+		hwEnd();
+		SDL_Texture* texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC,
+			geometry.max_width, geometry.max_height);
+		CHECK(texture, "create shared presentation texture");
+		hwBegin();
+		CHECK(hwPresent(texture, geometry.max_width, geometry.max_height) && depth == 1, "present directly without changing context nesting");
+		hwEnd();
+		CHECK(!SDL_RenderCopy(app.renderer, texture, NULL, NULL), "draw shared hardware texture");
+		uint32_t shown;
+		SDL_Rect point = { 16, 16, 1, 1 };
+		CHECK(!SDL_RenderReadPixels(app.renderer, &point, SDL_PIXELFORMAT_ARGB8888, &shown, 4) &&
+			(shown & 0xFFFFFF) == 0xFF0000, "GPU-only presentation retains red without channel swaps");
+		SDL_DestroyTexture(texture);
+		hwBegin();
 		hwEnd();
 	}
 	GLuint previous = framebuffer;

@@ -1,6 +1,6 @@
 # Armulators
 
-Code shared by armGBA and armN64.
+Code shared by armGBA, armN64 and armPSX.
 
 - `emit/a64`, `emit/x64`, `emit/a32`: header-only AArch64, x86-64 and ARMv7 code generators for the
   recompilers.
@@ -40,6 +40,17 @@ if(EMU_APP)
 		SOURCES ${LIBRETRO_SOURCES} app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro LIBS emu)
 endif()
 ```
+
+Hardware frames stay on the GPU when the SDL renderer supports shared GL textures. Vulkan
+cores can opt into `libretro/vulkan-present.h` and pass its optional `VkglSharing` interface to
+`vkglCreate`. The core exports linear DMA-BUF pictures; the app imports them through EGL, with
+explicit Vulkan/foreign queue ownership and GL completion before a slot is reused. This requires
+Linux DMA-BUF export/import on the same GPU. Unsupported drivers use CPU presentation; large
+uncached downloads use two slots. Screenshots and state thumbnails download on demand, and
+recording uses immediate downloads to preserve frame order. RetroArch uses its existing interface.
+
+For reproducible timing, `--benchmark FRAMES CSV game` runs every frame without pacing and
+writes run/presentation times and image dimensions. `--benchmark-paced` keeps normal pacing.
 
 Its AppImages are built from the emulator's folder with `armulators/package/appimage/build.sh`, then
 `package.sh` beside it, and its APK with `armulators/package/android/build.sh`.

@@ -3,7 +3,7 @@
 
 // Vulkan cores render on a device owned by the frontend. Read their images back to the same
 // XRGB8888 presentation path as GL, so SDL's menus, screenshots and recording keep working.
-// A frame is finished before video_refresh returns: one sync slot, no swapchain or window surface.
+// Two download slots can overlap GPU rendering with CPU reads; no swapchain or window surface.
 #include "frontend.h"
 
 #ifdef ARMULATORS_APP_VULKAN
@@ -12,10 +12,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pixels.h"
+#include "../vkgl/vkgl.h"
 
 #define INSTANCE_FUNCTIONS(X) \
 	X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
-	X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties) X(CreateDevice) X(GetDeviceProcAddr)
+ X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties) X(CreateDevice) X(GetDeviceProcAddr) X(EnumerateDeviceExtensionProperties)
 #define DEVICE_FUNCTIONS(X) \
 	X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(CreateCommandPool) X(DestroyCommandPool) \
 	X(AllocateCommandBuffers) X(ResetCommandPool) X(BeginCommandBuffer) X(EndCommandBuffer) \
@@ -23,6 +24,20 @@
 	X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(AllocateMemory) X(FreeMemory) \
 	X(BindBufferMemory) X(MapMemory) X(UnmapMemory) X(InvalidateMappedMemoryRanges) \
 	X(CmdPipelineBarrier) X(CmdCopyImageToBuffer)
+
+enum { DOWNLOADS = 2 };
+struct Download {
+	VkCommandPool pool;
+	VkCommandBuffer command;
+	VkFence fence;
+	VkBuffer buffer;
+	VkDeviceMemory memory;
+	void* mapped;
+	size_t capacity;
+	unsigned width, height;
+	VkFormat format;
+	bool coherent, cached, pending, valid;
+};
 
 static struct {
 	void* library;
@@ -34,15 +49,16 @@ static struct {
 	struct retro_hw_render_callback callback;
 	struct retro_hw_render_context_negotiation_interface_vulkan negotiation;
 	struct retro_hw_render_interface_vulkan interface;
-	bool asked, reset, negotiated, coherent;
+	bool asked, reset, negotiated, newImage;
 	SDL_mutex* mutex;
-	VkCommandPool pool;
-	VkCommandBuffer command;
-	VkFence fence;
-	VkBuffer buffer;
-	VkDeviceMemory memory;
-	void* mapped;
-	size_t capacity;
+	struct Download downloads[DOWNLOADS];
+	unsigned index, lastSubmitted;
+	unsigned imageIndex;
+	VkDevice sharingDevice;
+	struct VkglSharing sharing;
+	struct HwSharedImage shared[DOWNLOADS];
+	bool sharingLogged;
+	size_t pixelCapacity;
 	uint32_t* pixels;
 	const struct retro_vulkan_image* image;
 	VkSemaphore* waits;
@@ -52,13 +68,20 @@ static struct {
 
 static void lockQueue(void* handle) { SDL_LockMutex(v.mutex); }
 static void unlockQueue(void* handle) { SDL_UnlockMutex(v.mutex); }
-static uint32_t syncIndex(void* handle) { return 0; }
-static uint32_t syncMask(void* handle) { return 1; }
-// Readback is synchronous; by the next frame this slot is already idle.
-static void waitSync(void* handle) {}
+static uint32_t syncIndex(void* handle) { return v.index; }
+static uint32_t syncMask(void* handle) { return (1u << DOWNLOADS) - 1; }
+static bool waitDownload(struct Download* slot) {
+	if (!slot->pending) return true;
+	if (v.WaitForFences(v.interface.device, 1, &slot->fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return false;
+	slot->pending = false;
+	return true;
+}
+// The core may recycle this image only once its GPU copy has finished. CPU reads
+// use a separate buffer and can overlap rendering into the next image.
+static void waitSync(void* handle) { waitDownload(&v.downloads[v.index]); }
 
 static void setImage(void* handle, const struct retro_vulkan_image* image, uint32_t count,
-																					const VkSemaphore* semaphores, uint32_t family) {
+		const VkSemaphore* semaphores, uint32_t family) {
 	v.image = NULL;
 	v.waitCount = 0;
 	free(v.waits); v.waits = NULL;
@@ -66,7 +89,13 @@ static void setImage(void* handle, const struct retro_vulkan_image* image, uint3
 		if (!semaphores || !(v.waits = malloc((size_t) count * sizeof *v.waits))) return;
 		memcpy(v.waits, semaphores, (size_t) count * sizeof *v.waits);
 	}
-	v.image = image; v.waitCount = count; v.sourceFamily = family;
+	v.image = image; v.waitCount = count; v.sourceFamily = family; v.newImage = image != NULL;
+	v.imageIndex = v.index;
+}
+
+static void sharedImage(void* handle, unsigned index, const struct VkglSharedImage* image) {
+	if (index >= DOWNLOADS) return;
+	v.shared[index] = (struct HwSharedImage) { (uint64_t) image->image, image->fd, image->width, image->height, image->offset, image->pitch, image->serial };
 }
 
 bool hwVulkanAsk(struct retro_hw_render_callback* callback) {
@@ -79,6 +108,10 @@ bool hwVulkanAsk(struct retro_hw_render_callback* callback) {
 bool hwVulkanEnvironment(unsigned command, void* data) {
 	if (!data) return false;
 	switch (command) {
+	case ARMULATORS_ENVIRONMENT_VULKAN_SHARING:
+		if (!hwSharedReady() || v.interface.device != v.sharingDevice) return false;
+		*(const struct VkglSharing**) data = &v.sharing;
+		return true;
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
 		struct retro_hw_render_context_negotiation_interface* support = data;
 		if (support->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) return false;
@@ -101,12 +134,13 @@ bool hwVulkanEnvironment(unsigned command, void* data) {
 
 bool hwVulkanRunning(void) { return v.interface.device != VK_NULL_HANDLE; }
 
-static void dropBuffer(void) {
+static void dropBuffer(struct Download* slot) {
 	VkDevice device = v.interface.device;
-	if (v.mapped) v.UnmapMemory(device, v.memory);
-	if (v.buffer) v.DestroyBuffer(device, v.buffer, NULL);
-	if (v.memory) v.FreeMemory(device, v.memory, NULL);
-	v.mapped = NULL; v.buffer = VK_NULL_HANDLE; v.memory = VK_NULL_HANDLE; v.capacity = 0;
+	if (slot->mapped) v.UnmapMemory(device, slot->memory);
+	if (slot->buffer) v.DestroyBuffer(device, slot->buffer, NULL);
+	if (slot->memory) v.FreeMemory(device, slot->memory, NULL);
+	slot->mapped = NULL; slot->buffer = VK_NULL_HANDLE; slot->memory = VK_NULL_HANDLE; slot->capacity = 0;
+	slot->valid = false;
 }
 
 void hwVulkanStop(void) {
@@ -114,9 +148,13 @@ void hwVulkanStop(void) {
 		// Stop the core's worker before destroying anything it can submit work to.
 		if (v.reset && v.callback.context_destroy) v.callback.context_destroy();
 		if (v.DeviceWaitIdle) v.DeviceWaitIdle(v.interface.device);
-		dropBuffer();
-		if (v.fence) v.DestroyFence(v.interface.device, v.fence, NULL);
-		if (v.pool) v.DestroyCommandPool(v.interface.device, v.pool, NULL);
+		hwSharedStop();
+		for (unsigned i = 0; i < DOWNLOADS; i++) {
+			struct Download* slot = &v.downloads[i];
+			dropBuffer(slot);
+			if (slot->fence) v.DestroyFence(v.interface.device, slot->fence, NULL);
+			if (slot->pool) v.DestroyCommandPool(v.interface.device, slot->pool, NULL);
+		}
 		if (v.negotiated && v.negotiation.destroy_device) v.negotiation.destroy_device();
 		if (v.DestroyDevice) v.DestroyDevice(v.interface.device, NULL);
 	}
@@ -129,7 +167,34 @@ void hwVulkanStop(void) {
 
 static VkDevice createDevice(VkPhysicalDevice gpu, void* opaque, const VkDeviceCreateInfo* info) {
 	VkDevice device = VK_NULL_HANDLE;
-	if (v.CreateDevice(gpu, info, NULL, &device) != VK_SUCCESS) return VK_NULL_HANDLE;
+	const char* wanted[] = { "VK_KHR_external_memory", "VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf",
+		"VK_KHR_dedicated_allocation", "VK_KHR_get_memory_requirements2", "VK_EXT_queue_family_foreign" };
+	uint32_t count = 0;
+	bool supported = v.EnumerateDeviceExtensionProperties(gpu, NULL, &count, NULL) == VK_SUCCESS;
+	VkExtensionProperties* available = supported ? calloc(count, sizeof *available) : NULL;
+	supported = available && v.EnumerateDeviceExtensionProperties(gpu, NULL, &count, available) == VK_SUCCESS;
+	for (unsigned k = 0; supported && k < sizeof wanted / sizeof *wanted; k++) {
+		bool found = false;
+		for (unsigned i = 0; i < count; i++) found |= !strcmp(wanted[k], available[i].extensionName);
+		supported &= found;
+	}
+	free(available);
+	const char** extensions = supported ? calloc(info->enabledExtensionCount + sizeof wanted / sizeof *wanted, sizeof *extensions) : NULL;
+	VkDeviceCreateInfo extra = *info;
+	if (extensions) {
+		for (unsigned i = 0; i < info->enabledExtensionCount; i++) extensions[i] = info->ppEnabledExtensionNames[i];
+		for (unsigned k = 0; k < sizeof wanted / sizeof *wanted; k++) {
+			bool found = false;
+			for (unsigned i = 0; i < extra.enabledExtensionCount; i++) found |= !strcmp(wanted[k], extensions[i]);
+			if (!found) extensions[extra.enabledExtensionCount++] = wanted[k];
+		}
+		extra.ppEnabledExtensionNames = extensions;
+	}
+	VkResult result = v.CreateDevice(gpu, &extra, NULL, &device);
+	if (result == VK_SUCCESS && extensions) v.sharingDevice = device;
+	else if (result != VK_SUCCESS && extensions) result = v.CreateDevice(gpu, info, NULL, &device);
+	free(extensions);
+	if (result != VK_SUCCESS) return VK_NULL_HANDLE;
 	return device;
 }
 
@@ -202,14 +267,20 @@ bool hwVulkanStart(const struct retro_game_geometry* geometry) {
 	if (!v.interface.queue) v.GetDeviceQueue(core.device, core.queue_family_index, 0, &v.interface.queue);
 	v.mutex = SDL_CreateMutex();
 	if (!v.mutex) goto fail;
-	VkCommandPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = core.queue_family_index,
-		.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT };
-	if (v.CreateCommandPool(core.device, &pool, NULL, &v.pool) != VK_SUCCESS) goto fail;
-	VkCommandBufferAllocateInfo commands = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = v.pool,
-		.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
-	if (v.AllocateCommandBuffers(core.device, &commands, &v.command) != VK_SUCCESS) goto fail;
-	VkFenceCreateInfo fence = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-	if (v.CreateFence(core.device, &fence, NULL, &v.fence) != VK_SUCCESS) goto fail;
+	for (unsigned i = 0; i < DOWNLOADS; i++) {
+		struct Download* slot = &v.downloads[i];
+		VkCommandPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = core.queue_family_index,
+			.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT };
+		if (v.CreateCommandPool(core.device, &pool, NULL, &slot->pool) != VK_SUCCESS) goto fail;
+		VkCommandBufferAllocateInfo commands = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = slot->pool,
+			.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+		if (v.AllocateCommandBuffers(core.device, &commands, &slot->command) != VK_SUCCESS) goto fail;
+		VkFenceCreateInfo fence = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+		if (v.CreateFence(core.device, &fence, NULL, &slot->fence) != VK_SUCCESS) goto fail;
+	}
+	v.lastSubmitted = UINT32_MAX;
+	v.sharing = (struct VkglSharing) { &v, sharedImage };
+	if (v.sharingDevice == core.device) hwSharedStart();
 	v.interface.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
 	v.interface.interface_version = RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION;
 	v.interface.handle = &v;
@@ -239,18 +310,15 @@ bool hwVulkanResize(const struct retro_game_geometry* geometry) {
 	return true;
 }
 
-static bool sizeBuffer(size_t size) {
-	if (size <= v.capacity) return true;
-	dropBuffer();
-	uint32_t* pixels = realloc(v.pixels, size);
-	if (!pixels) return false;
-	v.pixels = pixels;
+static bool sizeBuffer(struct Download* slot, size_t size) {
+	if (size <= slot->capacity) return true;
+	dropBuffer(slot);
 	VkDevice device = v.interface.device;
 	VkBufferCreateInfo info = { .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
 		.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
-	if (v.CreateBuffer(device, &info, NULL, &v.buffer) != VK_SUCCESS) return false;
+	if (v.CreateBuffer(device, &info, NULL, &slot->buffer) != VK_SUCCESS) return false;
 	VkMemoryRequirements requirements;
-	v.GetBufferMemoryRequirements(device, v.buffer, &requirements);
+	v.GetBufferMemoryRequirements(device, slot->buffer, &requirements);
 	VkPhysicalDeviceMemoryProperties memory;
 	v.GetPhysicalDeviceMemoryProperties(v.interface.gpu, &memory);
 	uint32_t type = UINT32_MAX;
@@ -266,29 +334,57 @@ static bool sizeBuffer(size_t size) {
 		}
 	}
 	if (type == UINT32_MAX) return false;
-	v.coherent = (memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+	slot->cached = (memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
+	slot->coherent = (memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
 	VkMemoryAllocateInfo allocation = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = requirements.size, .memoryTypeIndex = type };
-	if (v.AllocateMemory(device, &allocation, NULL, &v.memory) != VK_SUCCESS ||
-					v.BindBufferMemory(device, v.buffer, v.memory, 0) != VK_SUCCESS ||
-					v.MapMemory(device, v.memory, 0, VK_WHOLE_SIZE, 0, &v.mapped) != VK_SUCCESS) return false;
-	v.capacity = size;
+	if (v.AllocateMemory(device, &allocation, NULL, &slot->memory) != VK_SUCCESS ||
+					v.BindBufferMemory(device, slot->buffer, slot->memory, 0) != VK_SUCCESS ||
+					v.MapMemory(device, slot->memory, 0, VK_WHOLE_SIZE, 0, &slot->mapped) != VK_SUCCESS) return false;
+	slot->capacity = size;
 	SDL_Log("%s: Vulkan readback memory: %s, %s", APP_NAME,
 		(memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "CPU cached" : "uncached",
-		v.coherent ? "coherent" : "invalidated before reading");
+		slot->coherent ? "coherent" : "invalidated before reading");
 	return true;
 }
 
-const void* hwVulkanRead(unsigned width, unsigned height) {
+static const void* copyDownload(struct Download* slot) {
+	if (!waitDownload(slot)) return NULL;
+	VkDevice device = v.interface.device;
+	size_t size = (size_t) slot->width * slot->height * 4;
+	if (size > v.pixelCapacity) {
+		uint32_t* pixels = realloc(v.pixels, size);
+		if (!pixels) return NULL;
+		v.pixels = pixels; v.pixelCapacity = size;
+	}
+	if (!slot->coherent) {
+		VkMappedMemoryRange range = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = slot->memory, .size = VK_WHOLE_SIZE };
+		if (v.InvalidateMappedMemoryRanges(device, 1, &range) != VK_SUCCESS) return NULL;
+	}
+	bool bgra = slot->format == VK_FORMAT_B8G8R8A8_UNORM || slot->format == VK_FORMAT_B8G8R8A8_SRGB;
+	if (bgra && SDL_BYTEORDER == SDL_LIL_ENDIAN) memcpy(v.pixels, slot->mapped, size);
+	else gpuPixelsToXrgb(v.pixels, slot->mapped, (size_t) slot->width * slot->height, bgra);
+	return v.pixels;
+}
+
+const void* hwVulkanReadFrame(unsigned width, unsigned height, bool buffered) {
 	if (!v.interface.device || !v.image || !width || !height || width > v.maxWidth || height > v.maxHeight) return NULL;
+	if (!v.newImage && v.lastSubmitted < DOWNLOADS) {
+		struct Download* previous = &v.downloads[v.lastSubmitted];
+		return previous->valid && previous->width == width && previous->height == height ? copyDownload(previous) : NULL;
+	}
+	struct Download* slot = &v.downloads[v.index];
+	if (!waitDownload(slot)) return NULL;
+	unsigned previousIndex = v.lastSubmitted;
 	VkFormat format = v.image->create_info.format;
 	bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
 	if (!bgra && format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB) return NULL;
 	if (v.sourceFamily != v.interface.queue_index && v.sourceFamily != VK_QUEUE_FAMILY_IGNORED) return NULL;
-	if (!sizeBuffer((size_t) width * height * 4)) return NULL;
+	if (!sizeBuffer(slot, (size_t) width * height * 4)) return NULL;
+	slot->valid = false;
 	VkDevice device = v.interface.device;
-	if (v.ResetCommandPool(device, v.pool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &v.fence) != VK_SUCCESS) return NULL;
+	if (v.ResetCommandPool(device, slot->pool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &slot->fence) != VK_SUCCESS) return NULL;
 	VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-	if (v.BeginCommandBuffer(v.command, &begin) != VK_SUCCESS) return NULL;
+	if (v.BeginCommandBuffer(slot->command, &begin) != VK_SUCCESS) return NULL;
 	VkImageLayout layout = v.image->image_layout;
 	// GENERAL images must stay in GENERAL; otherwise restore the layout promised by the core.
 	VkImageLayout copyLayout = layout == VK_IMAGE_LAYOUT_GENERAL ? layout : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -297,36 +393,109 @@ const void* hwVulkanRead(unsigned width, unsigned height) {
 		.oldLayout = layout, .newLayout = copyLayout, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .image = v.image->create_info.image,
 		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-	v.CmdPipelineBarrier(v.command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &image);
+	v.CmdPipelineBarrier(slot->command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &image);
 	VkBufferImageCopy copy = { .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { width, height, 1 } };
-	v.CmdCopyImageToBuffer(v.command, image.image, copyLayout, v.buffer, 1, &copy);
+	v.CmdCopyImageToBuffer(slot->command, image.image, copyLayout, slot->buffer, 1, &copy);
 	image.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; image.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
 	image.oldLayout = copyLayout; image.newLayout = layout;
 	VkBufferMemoryBarrier host = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
 		.dstAccessMask = VK_ACCESS_HOST_READ_BIT, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = v.buffer, .size = VK_WHOLE_SIZE };
-	v.CmdPipelineBarrier(v.command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = slot->buffer, .size = VK_WHOLE_SIZE };
+	v.CmdPipelineBarrier(slot->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT,
 		0, 0, NULL, 1, &host, 1, &image);
-	if (v.EndCommandBuffer(v.command) != VK_SUCCESS) return NULL;
+	if (v.EndCommandBuffer(slot->command) != VK_SUCCESS) return NULL;
 	VkPipelineStageFlags* stages = v.waitCount ? malloc((size_t) v.waitCount * sizeof *stages) : NULL;
 	if (v.waitCount && !stages) return NULL;
 	for (uint32_t i = 0; i < v.waitCount; i++) stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = v.waitCount,
-		.pWaitSemaphores = v.waits, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &v.command };
+		.pWaitSemaphores = v.waits, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &slot->command };
 	lockQueue(NULL);
-	VkResult result = v.QueueSubmit(v.interface.queue, 1, &submit, v.fence);
+	VkResult result = v.QueueSubmit(v.interface.queue, 1, &submit, slot->fence);
 	unlockQueue(NULL);
 	free(stages);
 	if (result != VK_SUCCESS) return NULL;
 	v.waitCount = 0;
-	if (v.WaitForFences(device, 1, &v.fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) return NULL;
-	if (!v.coherent) {
-		VkMappedMemoryRange range = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = v.memory, .size = VK_WHOLE_SIZE };
-		if (v.InvalidateMappedMemoryRanges(device, 1, &range) != VK_SUCCESS) return NULL;
+	slot->width = width; slot->height = height; slot->format = format;
+	slot->valid = slot->pending = true;
+	v.lastSubmitted = v.index;
+	v.index = (v.index + 1) % DOWNLOADS;
+	v.newImage = false;
+	// Large uncached downloads benefit from overlapping the preceding CPU copy
+	// with the current GPU frame. Native-size frames and recording stay immediate.
+	if (buffered && !slot->cached && (size_t) width * height * 4 >= (1u << 20) && previousIndex < DOWNLOADS) {
+		struct Download* previous = &v.downloads[previousIndex];
+		if (previous->valid && previous->width == width && previous->height == height) return copyDownload(previous);
 	}
-	gpuPixelsToXrgb(v.pixels, v.mapped, (size_t) width * height, bgra);
-	return v.pixels;
+	return copyDownload(slot);
 }
+
+const void* hwVulkanRead(unsigned width, unsigned height) {
+	return hwVulkanReadFrame(width, height, false);
+}
+
+bool hwVulkanCanPresent(void) {
+	return v.interface.device && hwSharedReady() && v.image && v.imageIndex < DOWNLOADS &&
+		v.shared[v.imageIndex].fd >= 0 && v.shared[v.imageIndex].id == (uint64_t) v.image->create_info.image;
+}
+
+void hwVulkanRendererReady(void) {
+	if (v.interface.device && v.interface.device == v.sharingDevice && hwSharedStart()) v.sharing.image = sharedImage;
+}
+
+static bool sharedOwnership(struct Download* slot, bool release) {
+	if (!waitDownload(slot)) return false;
+	VkDevice device = v.interface.device;
+	if (v.ResetCommandPool(device, slot->pool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &slot->fence) != VK_SUCCESS) return false;
+	VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
+	if (v.BeginCommandBuffer(slot->command, &begin) != VK_SUCCESS) return false;
+	VkImageMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+		.srcAccessMask = release ? VK_ACCESS_MEMORY_WRITE_BIT : 0,
+		.dstAccessMask = release ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+		.oldLayout = release ? v.image->image_layout : VK_IMAGE_LAYOUT_GENERAL,
+		.newLayout = release ? VK_IMAGE_LAYOUT_GENERAL : v.image->image_layout,
+		.srcQueueFamilyIndex = release ? v.interface.queue_index : VK_QUEUE_FAMILY_FOREIGN_EXT,
+		.dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_FOREIGN_EXT : v.interface.queue_index,
+		.image = v.image->create_info.image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+	v.CmdPipelineBarrier(slot->command, release ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+		release ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
+	if (v.EndCommandBuffer(slot->command) != VK_SUCCESS) return false;
+	VkPipelineStageFlags* stages = v.waitCount ? malloc((size_t) v.waitCount * sizeof *stages) : NULL;
+	if (v.waitCount && !stages) return false;
+	for (unsigned i = 0; i < v.waitCount; i++) stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = v.waitCount,
+		.pWaitSemaphores = v.waits, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &slot->command };
+	lockQueue(NULL);
+	VkResult result = v.QueueSubmit(v.interface.queue, 1, &submit, slot->fence);
+	unlockQueue(NULL);
+	free(stages);
+	if (result != VK_SUCCESS) return false;
+	slot->pending = true; v.waitCount = 0;
+	return !release || waitDownload(slot);
+}
+
+bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height) {
+	if (!hwVulkanCanPresent()) return false;
+	const struct HwSharedImage* image = &v.shared[v.imageIndex];
+	if (image->width != width || image->height != height) return false;
+	struct Download* slot = &v.downloads[v.imageIndex];
+	if (!sharedOwnership(slot, true)) return false;
+	bool shown = hwSharedPresent(texture, v.imageIndex, image);
+	if (!sharedOwnership(slot, false)) return false;
+	if (!shown) {
+		SDL_Log("%s: Vulkan image import unavailable; using CPU presentation", APP_NAME);
+		v.sharing.image = NULL;
+		hwSharedStop();
+		return false;
+	}
+	if (v.newImage) {
+		v.lastSubmitted = UINT32_MAX;
+		v.index = (v.index + 1) % DOWNLOADS;
+		v.newImage = false;
+	}
+	if (!v.sharingLogged) { SDL_Log("%s: Vulkan GPU image sharing active", APP_NAME); v.sharingLogged = true; }
+	return true;
+}
+
 #else
 bool hwVulkanAsk(struct retro_hw_render_callback* callback) { return false; }
 bool hwVulkanEnvironment(unsigned command, void* data) { return false; }
@@ -335,4 +504,8 @@ bool hwVulkanStart(const struct retro_game_geometry* geometry) { return true; }
 bool hwVulkanResize(const struct retro_game_geometry* geometry) { return true; }
 void hwVulkanStop(void) {}
 const void* hwVulkanRead(unsigned width, unsigned height) { return NULL; }
+const void* hwVulkanReadFrame(unsigned width, unsigned height, bool buffered) { return NULL; }
+bool hwVulkanCanPresent(void) { return false; }
+bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height) { return false; }
+void hwVulkanRendererReady(void) {}
 #endif

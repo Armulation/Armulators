@@ -452,6 +452,7 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+	case ARMULATORS_ENVIRONMENT_VULKAN_SHARING:
 		return hwVulkanEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
 		return true;
@@ -571,9 +572,10 @@ static void makeGameTexture(unsigned width, unsigned height) {
 		SDL_DestroyTexture(app.game);
 	}
 	app.gameSmooth = settings.filter == FILTER_SMOOTH;
-	Uint32 const format = app.format == RETRO_PIXEL_FORMAT_XRGB8888 ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_RGB565;
+	Uint32 const format = app.hardwareTexture ? SDL_PIXELFORMAT_RGBA32 :
+		app.format == RETRO_PIXEL_FORMAT_XRGB8888 ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_RGB565;
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, app.gameSmooth ? "linear" : "nearest");
-	app.game = SDL_CreateTexture(app.renderer, format, SDL_TEXTUREACCESS_STREAMING, width, height);
+	app.game = SDL_CreateTexture(app.renderer, format, app.hardwareTexture ? SDL_TEXTUREACCESS_STATIC : SDL_TEXTUREACCESS_STREAMING, width, height);
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
 	app.gameWidth = width;
 	app.gameHeight = height;
@@ -584,6 +586,16 @@ static unsigned framesDrawn;
 
 // The core's picture: to the game's texture, and kept for screenshots and recording.
 static void takePicture(const void* data, unsigned width, unsigned height, size_t pitch);
+
+static bool preparePicture(unsigned width, unsigned height, size_t pitch) {
+	if (!app.game || (int) width != app.gameWidth || (int) height != app.gameHeight || pitch != app.picturePitch) {
+		makeGameTexture(width, height);
+		free(app.picture);
+		app.picture = malloc(pitch * height);
+		app.picturePitch = app.picture ? pitch : 0;
+	}
+	return app.game && app.picture;
+}
 
 static void videoRefresh(const void* data, unsigned width, unsigned height, size_t pitch) {
 	// No picture: the last one stays. While a frame is run again, nothing is shown.
@@ -598,8 +610,19 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 		}
 		return;
 	}
+	if (!recording() && !appHooks.pictureCame && !appHooks.pictureUpload && !appHooks.pictureDraw && hwCanPresent()) {
+		hwEnd();
+		pictureFormat(RETRO_PIXEL_FORMAT_XRGB8888);
+		if (!app.hardwareTexture) { app.hardwareTexture = true; app.gameWidth = 0; }
+		bool prepared = preparePicture(width, height, (size_t) width * 4);
+		hwBegin();
+		if (prepared && hwPresent(app.game, width, height)) {
+			app.pictureStale = true;
+			return;
+		}
+	}
 	// A frame the core drew on the GPU, read back; the renderer's context is current for its texture.
-	data = hwRead(width, height);
+	data = hwReadFrame(width, height, !recording());
 	if (data) {
 		hwEnd();
 		// hwRead always returns XRGB8888, independently of the core's software
@@ -611,23 +634,27 @@ static void videoRefresh(const void* data, unsigned width, unsigned height, size
 }
 
 static void takePicture(const void* data, unsigned width, unsigned height, size_t pitch) {
-	if (!app.game || (int) width != app.gameWidth || (int) height != app.gameHeight || pitch != app.picturePitch) {
-		makeGameTexture(width, height);
-		free(app.picture);
-		app.picture = malloc(pitch * height);
-		if (!app.picture) {
-			app.picturePitch = 0;
-			return;
-		}
-	}
+	if (app.hardwareTexture) { app.hardwareTexture = false; app.gameWidth = 0; }
+	if (!preparePicture(width, height, pitch)) return;
 	if (!appHooks.pictureCame || !appHooks.pictureCame()) {
 		SDL_UpdateTexture(app.game, NULL, data, (int) pitch);
 	}
 	memcpy(app.picture, data, pitch * height);
 	app.picturePitch = pitch;
+	app.pictureStale = false;
 	if (recording()) {
 		recordVideo(data, width, height, pitch);
 	}
+}
+
+bool pictureRead(void) {
+	if (!app.pictureStale) return app.picture != NULL;
+	hwBegin();
+	const void* pixels = hwRead(app.gameWidth, app.gameHeight);
+	if (pixels) memcpy(app.picture, pixels, app.picturePitch * app.gameHeight);
+	hwEnd();
+	if (pixels) app.pictureStale = false;
+	return pixels != NULL;
 }
 
 // The core's sound, gathered for the frame; sendSound sends it on.
@@ -1597,7 +1624,16 @@ static void present(void) {
 	SDL_RenderClear(app.renderer);
 	if (app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH)) {
 		makeGameTexture(app.gameWidth, app.gameHeight);
-		if (appHooks.pictureUpload) {
+		if (app.hardwareTexture) {
+			hwBegin();
+			bool uploaded = hwPresent(app.game, app.gameWidth, app.gameHeight);
+			hwEnd();
+			if (!uploaded && pictureRead()) {
+				app.hardwareTexture = false;
+				makeGameTexture(app.gameWidth, app.gameHeight);
+				SDL_UpdateTexture(app.game, NULL, app.picture, (int) app.picturePitch);
+			}
+		} else if (appHooks.pictureUpload) {
 			appHooks.pictureUpload();
 		} else {
 			SDL_UpdateTexture(app.game, NULL, app.picture, (int) app.picturePitch);
@@ -1649,6 +1685,7 @@ void recreateRenderer(void) {
 		appHooks.rendererGoing();
 	}
 	if (app.renderer) {
+		hwRendererGoing();
 		SDL_DestroyRenderer(app.renderer);
 	}
 	Uint32 const vsync = settings.vsync ? SDL_RENDERER_PRESENTVSYNC : 0;
@@ -1668,6 +1705,7 @@ void recreateRenderer(void) {
 	if (!app.renderer) {
 		app.renderer = SDL_CreateRenderer(app.window, -1, SDL_RENDERER_SOFTWARE);
 	}
+	hwRendererReady();
 	// The next frame makes the game's texture again.
 	app.gameWidth = 0;
 	uiRecreateTextures();
@@ -2220,6 +2258,9 @@ static bool actionHeld(enum Action action) {
 // Quit, writing the saves every five seconds.
 int main(int argc, char** argv) {
 	const char* game = NULL;
+	unsigned benchmarkFrames = 0;
+	const char* benchmarkPath = NULL;
+	bool benchmarkPaced = false;
 	const char* connectTo = NULL;
 	// --no-cartridge: no game, the core's cartridge out, for Save Manager or a single-pak game.
 	bool noCartridge = false;
@@ -2253,7 +2294,14 @@ int main(int argc, char** argv) {
 	netInit();
 	optionsReadSaved();
 	for (int i = 1; i < argc; ++i) {
-		if (!strcmp(argv[i], "--fullscreen")) {
+		if ((!strcmp(argv[i], "--benchmark") || !strcmp(argv[i], "--benchmark-paced")) && i + 2 < argc) {
+			benchmarkPaced = !strcmp(argv[i], "--benchmark-paced");
+			char* end;
+			unsigned long count = strtoul(argv[++i], &end, 10);
+			if (!count || *end || count > UINT32_MAX) { fprintf(stderr, "Invalid benchmark frame count\n"); return 1; }
+			benchmarkFrames = (unsigned) count;
+			benchmarkPath = argv[++i];
+		} else if (!strcmp(argv[i], "--fullscreen")) {
 			settings.fullscreen = true;
 		} else if (!strcmp(argv[i], "--scale") && i + 1 < argc) {
 			int const scale = atoi(argv[++i]);
@@ -2272,7 +2320,7 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(argv[i], "--controllers")) {
 			listControllers = true;
 		} else if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
-			printf("usage: " APP_ID " [--fullscreen] [--scale N] [--host | --host-off | --host-together | --host-separate | --connect ADDRESS] [--no-cartridge] [--port N] [--controllers] [game]\n\n"
+			printf("usage: " APP_ID " [--fullscreen] [--scale N] [--host | --host-off | --host-together | --host-separate | --connect ADDRESS] [--no-cartridge] [--port N] [--controllers] [--benchmark FRAMES CSV] [game]\n\n"
 			       "Esc, the controller's Guide button or a right-click opens the menu, where everything else is.\n"
 			       "Settings: ~/.config/" APP_ID "; saves, states, screenshots and cheats: ~/.local/share/" APP_ID ".\n");
 			return 0;
@@ -2312,6 +2360,8 @@ int main(int argc, char** argv) {
 		return 0;
 	}
 	int width = APP_WINDOW_WIDTH * settings.scale, height = APP_WINDOW_HEIGHT * settings.scale;
+	bool vsyncBeforeBenchmark = settings.vsync;
+	if (benchmarkFrames && !benchmarkPaced) settings.vsync = false;
 	if (settings.fullscreen) {
 		fitDisplay(&width, &height);
 	}
@@ -2367,14 +2417,25 @@ int main(int argc, char** argv) {
 	double refreshTicks = 0;
 	int refreshSamples = 0, refreshesOwed = 0;
 	unsigned frame = 0, fpsFrames = framesDrawn;
+	FILE* benchmark = benchmarkPath ? fopen(benchmarkPath, "w") : NULL;
+	if (benchmarkPath && (!benchmark || !app.loaded)) {
+		fprintf(stderr, "Benchmark needs a loaded game and a writable CSV path\n");
+		if (benchmark) fclose(benchmark);
+		unloadGame(); SDL_Quit(); return 1;
+	}
+	if (benchmark) fputs("frame,run_ms,present_ms,total_ms,width,height,elapsed_ms\n", benchmark);
+	unsigned benchmarkFirst = framesDrawn;
+	Uint64 benchmarkStart = SDL_GetPerformanceCounter();
 	app.running = true;
 	while (app.running) {
+		Uint64 passStart = benchmark ? SDL_GetPerformanceCounter() : 0;
 		SDL_Event event;
 		while (SDL_PollEvent(&event)) {
 			handleEvent(&event);
 		}
 		quitHeld();
 		app.fastForward = actionHeld(ACT_FAST_FORWARD) || app.fastForwardOn || coreFastForward;
+		if (benchmark) app.fastForward = false;
 		app.rewinding = settings.rewind && app.states && !cheevosHardcore() && !netRunning() && actionHeld(ACT_REWIND);
 		memset(buttonsRead, 0, sizeof(buttonsRead));
 		if (mouseCaptured && (app.menuOpen || !app.loaded || netRunning() || (!app.paused && !askedLately(mouseAsked)))) {
@@ -2439,6 +2500,7 @@ int main(int argc, char** argv) {
 		// Fast forward: as many frames as a 60th of a second takes, up to Fast-Forward Speed's, or 12. Only
 		// the one that looks like the last before the picture is shown is drawn (every one while
 		// recording); the core may leave the others' pictures out.
+		Uint64 runStart = benchmark ? SDL_GetPerformanceCounter() : 0;
 		if (app.fastForward && !netRunning()) {
 			due = 0;
 			Uint64 const until = now + frequency / 60;
@@ -2464,6 +2526,7 @@ int main(int argc, char** argv) {
 				runFrames();
 			}
 		}
+		Uint64 runEnd = benchmark ? SDL_GetPerformanceCounter() : 0;
 		// The frames drawn, not the passes here: netplay's waits and rollbacks draw none.
 		if (now - fpsSince > frequency) {
 			app.fps = (framesDrawn - fpsFrames) * (double) frequency / (now - fpsSince);
@@ -2473,6 +2536,14 @@ int main(int argc, char** argv) {
 		present();
 		if (++frame % 300 == 0) {
 			writeSaves();
+		}
+		if (benchmark) {
+			Uint64 end = SDL_GetPerformanceCounter();
+			fprintf(benchmark, "%u,%.6f,%.6f,%.6f,%d,%d,%.6f\n", framesDrawn - benchmarkFirst,
+				(runEnd - runStart) * 1000.0 / frequency, (end - runEnd) * 1000.0 / frequency,
+				(end - passStart) * 1000.0 / frequency, app.gameWidth, app.gameHeight, (end - benchmarkStart) * 1000.0 / frequency);
+			if (framesDrawn - benchmarkFirst >= benchmarkFrames) app.running = false;
+			if (!benchmarkPaced) continue;
 		}
 		// Rewinding makes no sound, so then the clock sets the pace.
 		if (!settings.vsync && !app.fastForward && audio && !app.rewinding) {
@@ -2486,8 +2557,15 @@ int main(int argc, char** argv) {
 			}
 		}
 	}
+	if (benchmark) {
+		double seconds = (SDL_GetPerformanceCounter() - benchmarkStart) / (double) frequency;
+		fprintf(stderr, "Benchmark: %u frames in %.3f seconds (%.2f FPS)\n", framesDrawn - benchmarkFirst, seconds,
+			(framesDrawn - benchmarkFirst) / seconds);
+		fclose(benchmark);
+	}
 	// Quitting: the game's save, the settings and the options are written.
 	unloadGame();
+	if (benchmark) settings.vsync = vsyncBeforeBenchmark;
 	settingsWrite();
 	optionsWrite();
 	if (audio) {

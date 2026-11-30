@@ -36,6 +36,7 @@ enum {
 	GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
 	GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_TEXTURE_BINDING_2D = 0x8069,
 	GL_RENDERBUFFER_BINDING = 0x8CA7, GL_MAX_TEXTURE_SIZE = 0x0D33,
+	GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_COLOR_BUFFER_BIT = 0x4000,
 };
 
 static struct {
@@ -59,6 +60,11 @@ static struct {
 	void (*GetIntegerv)(GLenum, GLint*);
 } gl;
 
+static void (*blitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, unsigned, GLenum);
+static void (*finish)(void);
+static SDL_GLContext presentationContext;
+static GLuint presentationFramebuffer;
+
 // What the core asked for, its context, how deeply it's current, and its framebuffer.
 static struct retro_hw_render_callback hw;
 static bool asked;
@@ -68,6 +74,22 @@ static GLuint framebuffer, color, depthBuffer;
 static uint8_t *readBack, *picture;
 static size_t pictureSize;
 static unsigned framebufferWidth, framebufferHeight;
+
+static bool loadGl(void) {
+	void** functions = (void**) &gl;
+	const char* names[] = { "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D",
+		"glFramebufferRenderbuffer", "glCheckFramebufferStatus", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer",
+		"glRenderbufferStorage", "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexParameteri", "glTexImage2D",
+		"glPixelStorei", "glReadPixels", "glGetIntegerv" };
+	bool found = true;
+	for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+		functions[i] = SDL_GL_GetProcAddress(names[i]);
+		found &= functions[i] != NULL;
+	}
+	blitFramebuffer = (void*) SDL_GL_GetProcAddress("glBlitFramebuffer");
+	finish = (void*) SDL_GL_GetProcAddress("glFinish");
+	return found;
+}
 
 // GLES on Android and where the renderer is SDL's GLES one, desktop GL where it's SDL's GL one; none
 // with the software renderer.
@@ -198,6 +220,7 @@ void hwStop(void) {
 			hw.context_destroy();
 		}
 		dropFramebuffer();
+		if (presentationFramebuffer) gl.DeleteFramebuffers(1, &presentationFramebuffer);
 		SDL_GL_MakeCurrent(app.window, NULL);
 		SDL_GL_DeleteContext(context);
 	}
@@ -208,6 +231,8 @@ void hwStop(void) {
 	free(picture);
 	readBack = picture = NULL;
 	pictureSize = 0;
+	presentationFramebuffer = 0;
+	presentationContext = NULL;
 }
 
 // After the game loads: the context the core asked for, its framebuffer as large as the core's
@@ -233,7 +258,17 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, (int) major);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, (int) minor);
 	}
+	int wasSharing = 0;
+	SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &wasSharing);
+	presentationContext = SDL_GL_GetCurrentContext();
+	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, presentationContext != NULL);
 	context = SDL_GL_CreateContext(app.window);
+	if (!context && presentationContext) {
+		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
+		presentationContext = NULL;
+		context = SDL_GL_CreateContext(app.window);
+	}
+	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, wasSharing);
 	// The renderer's own back: with others, SDL makes the window again as the renderer is (Reset All
 	// Settings), and this context no longer draws to it.
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, profile);
@@ -245,22 +280,15 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 		return false;
 	}
 	depth = 1;
-	void** const functions = (void**) &gl;
-	static const char* const names[] = { "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D",
-		"glFramebufferRenderbuffer", "glCheckFramebufferStatus", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer",
-		"glRenderbufferStorage", "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexParameteri", "glTexImage2D",
-		"glPixelStorei", "glReadPixels", "glGetIntegerv" };
-	bool found = true;
-	for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
-		functions[i] = SDL_GL_GetProcAddress(names[i]);
-		found &= functions[i] != NULL;
-	}
+	bool found = loadGl();
 	if (found) found = sizeFramebuffer(geometry->max_width, geometry->max_height);
 	if (!found) {
 		osd("Can't make the framebuffer the core draws in");
 		hwStop();
 		return false;
 	}
+	blitFramebuffer = (void*) SDL_GL_GetProcAddress("glBlitFramebuffer");
+	finish = (void*) SDL_GL_GetProcAddress("glFinish");
 	if (hw.context_reset) {
 		hw.context_reset();
 	}
@@ -270,6 +298,43 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 
 bool hwRunning(void) {
 	return context != NULL || hwVulkanRunning();
+}
+
+bool hwCanPresent(void) {
+	if (hwVulkanRunning()) return hwVulkanCanPresent();
+	return context && presentationContext && blitFramebuffer && finish;
+}
+
+// The core's context shares texture objects with SDL's renderer. Copy directly into
+// SDL's RGBA texture: no GPU -> CPU download, conversion and upload for each frame.
+bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height) {
+	if (hwVulkanRunning()) return hwVulkanPresent(texture, width, height);
+	if (!hwCanPresent() || width > framebufferWidth || height > framebufferHeight) return false;
+	if (SDL_GL_BindTexture(texture, NULL, NULL)) {
+		SDL_GL_MakeCurrent(app.window, context);
+		return false;
+	}
+	GLint target;
+	gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &target);
+	bool sameContext = SDL_GL_GetCurrentContext() == presentationContext;
+	// Finish SDL's previous reads before overwriting the texture, then finish our
+	// copy before SDL reads it again. No GL3 sync calls are needed in SDL's ES2 context.
+	finish();
+	SDL_GL_UnbindTexture(texture);
+	SDL_GL_MakeCurrent(app.window, context);
+	if (!sameContext) { presentationContext = NULL; return false; }
+	if (!presentationFramebuffer) gl.GenFramebuffers(1, &presentationFramebuffer);
+	gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, presentationFramebuffer);
+	gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, (GLuint) target, 0);
+	bool ready = gl.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if (ready) {
+		gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+		blitFramebuffer(0, 0, width, height, 0, hw.bottom_left_origin ? height : 0,
+			width, hw.bottom_left_origin ? 0 : height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		finish();
+	}
+	gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+	return ready;
 }
 
 // The frame the core drew, as XRGB8888 rows from the top (pitch width * 4), with the core's context
@@ -299,3 +364,147 @@ const void* hwRead(unsigned width, unsigned height) {
 	}
 	return picture;
 }
+
+const void* hwReadFrame(unsigned width, unsigned height, bool buffered) {
+	return hwVulkanRunning() ? hwVulkanReadFrame(width, height, buffered) : hwRead(width, height);
+}
+
+enum {
+	EGL_EXTENSIONS = 0x3055, EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_NONE = 0x3038,
+	EGL_LINUX_DMA_BUF_EXT = 0x3270, EGL_LINUX_DRM_FOURCC_EXT = 0x3271,
+	EGL_DMA_BUF_PLANE0_FD_EXT = 0x3272, EGL_DMA_BUF_PLANE0_OFFSET_EXT = 0x3273, EGL_DMA_BUF_PLANE0_PITCH_EXT = 0x3274,
+	EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT = 0x3443, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT = 0x3444,
+	DRM_FORMAT_ABGR8888 = 0x34324241,
+};
+
+static struct {
+	SDL_GLContext context, renderer;
+	void* display;
+	void* library;
+	void* (*currentDisplay)(void);
+	const char* (*queryString)(void*, int);
+	void* (*createImage)(void*, void*, unsigned, void*, const int*);
+	unsigned (*destroyImage)(void*, void*);
+	void (*imageTarget)(unsigned, void*);
+	struct { uint64_t id; void* image; GLuint texture; } images[4];
+	GLuint read, draw;
+	bool ready, modifiers;
+} external;
+
+bool hwSharedReady(void) { return external.ready; }
+
+void hwSharedStop(void) {
+	SDL_GLContext was = SDL_GL_GetCurrentContext();
+	bool current = external.context && SDL_GL_MakeCurrent(app.window, external.context) == 0;
+	if (current && finish) finish();
+	for (unsigned i = 0; i < 4; i++) {
+		if (current && external.images[i].texture) gl.DeleteTextures(1, &external.images[i].texture);
+		if (external.images[i].image && external.destroyImage) external.destroyImage(external.display, external.images[i].image);
+	}
+	if (current && external.read) gl.DeleteFramebuffers(1, &external.read);
+	if (current && external.draw) gl.DeleteFramebuffers(1, &external.draw);
+	if (external.context) SDL_GL_DeleteContext(external.context);
+	if (was != external.context) SDL_GL_MakeCurrent(app.window, was);
+	if (external.library) SDL_UnloadObject(external.library);
+	memset(&external, 0, sizeof external);
+}
+
+bool hwSharedStart(void) {
+	if (external.ready) return true;
+	if (getenv("ARMULATORS_VULKAN_READBACK")) return false;
+	if (!glRenderer()) return false;
+	// SDL may have released its context after the previous core stopped.
+	SDL_RenderFlush(app.renderer);
+	SDL_RenderClear(app.renderer);
+	external.renderer = SDL_GL_GetCurrentContext();
+	if (!external.renderer) return false;
+	int profile, major, minor, sharing;
+	SDL_GL_GetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, &profile);
+	SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &major);
+	SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &minor);
+	SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &sharing);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, gles() ? SDL_GL_CONTEXT_PROFILE_ES : 0);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+	external.context = SDL_GL_CreateContext(app.window);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, profile);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, major);
+	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
+	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, sharing);
+	if (!external.context) return false;
+	// GLX may return non-callable placeholders for EGL names. Resolve EGL from
+	// its library, and only import when this context has an actual EGL display.
+	external.library = SDL_LoadObject("libEGL.so.1");
+	if (!external.library) external.library = SDL_LoadObject("libEGL.so");
+	external.currentDisplay = external.library ? (void*) SDL_LoadFunction(external.library, "eglGetCurrentDisplay") : NULL;
+	external.queryString = external.library ? (void*) SDL_LoadFunction(external.library, "eglQueryString") : NULL;
+	void* (*getProc)(const char*) = external.library ? (void*) SDL_LoadFunction(external.library, "eglGetProcAddress") : NULL;
+	external.createImage = getProc ? getProc("eglCreateImageKHR") : NULL;
+	external.destroyImage = getProc ? getProc("eglDestroyImageKHR") : NULL;
+	external.imageTarget = (void*) SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES");
+	external.display = external.currentDisplay ? external.currentDisplay() : NULL;
+	const char* extensions = external.display && external.queryString ? external.queryString(external.display, EGL_EXTENSIONS) : NULL;
+	external.modifiers = extensions && strstr(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
+	external.ready = external.createImage && external.destroyImage && external.imageTarget && extensions &&
+		strstr(extensions, "EGL_EXT_image_dma_buf_import") && loadGl() && blitFramebuffer && finish;
+	SDL_GL_MakeCurrent(app.window, external.renderer);
+	if (!external.ready) hwSharedStop();
+	return external.ready;
+}
+
+bool hwSharedPresent(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image) {
+	if (!external.ready || index >= 4 || image->fd < 0 || image->offset > INT32_MAX || image->pitch > INT32_MAX) return false;
+	if (SDL_GL_BindTexture(texture, NULL, NULL)) return false;
+	SDL_GLContext renderer = SDL_GL_GetCurrentContext();
+	GLint target;
+	gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &target);
+	finish();
+	SDL_GL_UnbindTexture(texture);
+	if (renderer != external.renderer) {
+		hwSharedStop();
+		if (!hwSharedStart()) return false;
+		return hwSharedPresent(texture, index, image);
+	}
+	if (SDL_GL_MakeCurrent(app.window, external.context)) return false;
+	if (external.images[index].id != image->serial) {
+		if (external.images[index].texture) gl.DeleteTextures(1, &external.images[index].texture);
+		if (external.images[index].image) external.destroyImage(external.display, external.images[index].image);
+		memset(&external.images[index], 0, sizeof external.images[index]);
+		const int attributes[] = { EGL_WIDTH, image->width, EGL_HEIGHT, image->height, EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_ABGR8888,
+			EGL_DMA_BUF_PLANE0_FD_EXT, image->fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, image->offset, EGL_DMA_BUF_PLANE0_PITCH_EXT, image->pitch,
+			external.modifiers ? EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT : EGL_NONE, 0, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, 0, EGL_NONE };
+		external.images[index].image = external.createImage(external.display, NULL, EGL_LINUX_DMA_BUF_EXT, NULL, attributes);
+		if (external.images[index].image) {
+			gl.GenTextures(1, &external.images[index].texture);
+			gl.BindTexture(GL_TEXTURE_2D, external.images[index].texture);
+			external.imageTarget(GL_TEXTURE_2D, external.images[index].image);
+			external.images[index].id = image->serial;
+		}
+	}
+	bool ready = external.images[index].image != NULL;
+	if (ready) {
+		if (!external.read) gl.GenFramebuffers(1, &external.read);
+		if (!external.draw) gl.GenFramebuffers(1, &external.draw);
+		gl.BindFramebuffer(GL_READ_FRAMEBUFFER, external.read);
+		gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, external.images[index].texture, 0);
+		gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, external.draw);
+		gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+		ready = gl.CheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+			gl.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+		if (ready) {
+			blitFramebuffer(0, 0, image->width, image->height, 0, 0, image->width, image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+			finish();
+		}
+		gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+	}
+	SDL_GL_MakeCurrent(app.window, renderer);
+	return ready;
+}
+
+void hwRendererGoing(void) {
+	presentationContext = NULL;
+	hwSharedStop();
+}
+
+void hwRendererReady(void) { hwVulkanRendererReady(); }
