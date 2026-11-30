@@ -995,7 +995,7 @@ static void testLibretro(void) {
 		beginCleared(d, pictures[frame], 1, (float) frame / 4.0f, 0, 1);
 		gfxEndPass(d);
 		gfxVkShow(d, pictures[frame]);
-		CHECK(fe.images == frame + 1 && fe.image.image_view == gfxVkImageView(pictures[frame]) && fe.image.image_layout == VK_IMAGE_LAYOUT_GENERAL,
+		CHECK(fe.images == frame + 1 && fe.image.image_view == gfxVkImageView(pictures[frame]) && fe.image.image_layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		      "frame %d's picture isn't the one set", frame);
 		const uint8_t* px = readAll(d, r, pictures[frame], 32, 16);
 		uint32_t const want = 0xff0000ffu | (uint32_t) (frame * 64) << 16;
@@ -1078,7 +1078,7 @@ static void testFrontend(void) {
 			fe->lock_queue(fe->handle);
 			QueueSubmit(fe->queue, 1, &signal, VK_NULL_HANDLE);
 			fe->unlock_queue(fe->handle);
-			struct retro_vulkan_image const image = { gfxVkImageView(picture), VK_IMAGE_LAYOUT_GENERAL,
+			struct retro_vulkan_image const image = { gfxVkImageView(picture), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				                                      { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = gfxVkImage(picture),
 				                                        .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
 				                                        .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } } };

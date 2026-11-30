@@ -158,7 +158,7 @@ static struct VkTex* wrap(struct VkDev* d, const struct retro_vulkan_image* imag
 	t->format = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB ? GFX_FORMAT_BGRA8 : GFX_FORMAT_RGBA8;
 	t->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
 	t->width = width, t->height = height, t->samples = 1, t->usage = GFX_TEXTURE_SAMPLED;
-	t->layout = image->image_layout, t->owns = 0;
+	t->layout = image->image_layout, t->fixed = true, t->owns = 0;
 	GVK_LINK(d->textures, t);
 	return t;
 }

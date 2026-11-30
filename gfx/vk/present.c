@@ -177,7 +177,7 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 		t->format = chosen.format == VK_FORMAT_B8G8R8A8_UNORM ? GFX_FORMAT_BGRA8 : GFX_FORMAT_RGBA8;
 		t->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
 		t->width = (int) extent.width, t->height = (int) extent.height, t->samples = 1, t->usage = GFX_TEXTURE_TARGET;
-		t->layout = VK_IMAGE_LAYOUT_GENERAL, t->owns = OWNS_VIEW;
+		t->layout = VK_IMAGE_LAYOUT_UNDEFINED, t->owns = OWNS_VIEW;
 		d->swapImages[i] = t;
 		d->swapCount = i + 1;
 	}
@@ -189,13 +189,6 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 		}
 	}
 	return true;
-}
-
-static void imageBarrier(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t, VkImageLayout from, VkImageLayout to) {
-	VkImageMemoryBarrier const b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT,
-		                             VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
-		                             t->image, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-	d->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
 GfxTexture* gfxVkAcquire(GfxDevice* device) {
@@ -215,9 +208,11 @@ GfxTexture* gfxVkAcquire(GfxDevice* device) {
 	// The next submission waits for it, since no earlier one has used the image.
 	d->waitNext = acquired;
 	d->swapAcquired = true;
-	// Move it into the general layout, throwing away what it held.
+	// Its old contents are thrown away, so it goes from the undefined layout to the one its first use
+	// needs.
 	struct VkTex* t = d->swapImages[d->swapIndex];
-	imageBarrier(d, gvkTransfer(d), t, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+	gvkForgetPending(d, t);
+	t->layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	t->used = d->chunk;
 	return (GfxTexture*) t;
 }
@@ -231,7 +226,8 @@ bool gfxVkPresent(GfxDevice* device) {
 		gvkEndPass(device);
 	}
 	struct VkTex* t = d->swapImages[d->swapIndex];
-	imageBarrier(d, gvkTransfer(d), t, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	struct VkUse const use = { t, gvkLayoutFor(t, USE_PRESENT) };
+	gvkTransferUsing(d, &use, 1);
 	if (d->signalCount < 4) {
 		d->signals[d->signalCount++] = d->rendered[d->swapIndex];
 	}

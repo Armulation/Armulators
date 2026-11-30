@@ -120,12 +120,97 @@ static VkCommandBuffer take(struct VkDev* d) {
 	return cb;
 }
 
-void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb) {
-	VkMemoryBarrier const m = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
-	d->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &m, 0, NULL, 0, NULL);
+// ---- Layouts
+//
+// A texture is kept in the layout its current use needs, Vulkan's optimal layout for that use, because
+// Qualcomm's driver only compresses an image (UBWC) and fast-clears it in those layouts (see its game
+// developer guide, 80-78185-2). A texture changes layout when the next command needs a different one,
+// in the barrier gfx puts before that command anyway, which is always outside a pass. So a pass begins
+// at its first draw, after whatever that draw samples has changed layout. A copy into a texture that
+// runs ahead of the chunk's commands leaves it in the layout it's used in next. A pass's targets that
+// can be sampled move to their sampled layout at the next barrier after the pass ends.
+//
+// A storage texture stays in the general layout because Adreno doesn't compress those, and so does a
+// target the pass also samples. A core's image keeps the layout the core gave it.
+
+VkImageLayout gvkLayoutFor(const struct VkTex* t, int use) {
+	if (t->fixed) {
+		return t->layout;
+	}
+	if (use == USE_PRESENT) {
+		return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	}
+	if ((t->usage & GFX_TEXTURE_STORAGE) || use == USE_GENERAL || use == USE_STORAGE) {
+		return VK_IMAGE_LAYOUT_GENERAL;
+	}
+	switch (use) {
+	case USE_SAMPLED:
+		return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	case USE_TARGET:
+		return gfxFormatIsDepth(t->format) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+	case USE_FROM:
+		return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	default:
+		return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	}
+}
+
+// Returns the layout a texture is most likely used in after a copy into it: the sampled layout if it
+// can be sampled, otherwise the target layout if it's a target.
+static VkImageLayout restingLayout(const struct VkTex* t) {
+	return gvkLayoutFor(t, t->usage & GFX_TEXTURE_SAMPLED ? USE_SAMPLED : t->usage & GFX_TEXTURE_TARGET ? USE_TARGET : USE_INTO);
+}
+
+void gvkForgetPending(struct VkDev* d, const struct VkTex* t) {
+	for (int i = 0; i < d->pendingCount; ++i) {
+		if (d->pending[i] == t) {
+			d->pending[i--] = d->pending[--d->pendingCount];
+		}
+	}
+}
+
+static void addTransition(VkImageMemoryBarrier* images, uint32_t* count, struct VkTex* t, VkImageLayout to) {
+	// Presenting isn't a device access, because the semaphore makes the writes visible to it.
+	VkAccessFlags const after = to == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	images[(*count)++] = (VkImageMemoryBarrier) { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, after, t->layout, to,
+		                                          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->image, { t->aspect, 0, 1, 0, 1 } };
+	t->layout = to;
+}
+
+// Records the barrier before a command on cb. If wanted (as gfx does between kinds of work), the command
+// waits for everything before it. Its textures move to the layouts it needs, and on the chunk's command
+// buffer the pending layout changes happen too. Records nothing if neither is needed.
+void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted) {
+	VkImageMemoryBarrier images[ATTACHMENTS + GFX_BINDINGS_MAX + PENDING_MAX];
+	uint32_t count = 0;
+	for (int i = 0; i < n; ++i) {
+		struct VkTex* t = uses[i].t;
+		gvkForgetPending(d, t);
+		if (t && !t->fixed && t->layout != uses[i].layout) {
+			addTransition(images, &count, t, uses[i].layout);
+		}
+	}
 	if (cb == d->cb) {
+		for (int i = 0; i < d->pendingCount; ++i) {
+			VkImageLayout const to = restingLayout(d->pending[i]);
+			if (d->pending[i]->layout != to) {
+				addTransition(images, &count, d->pending[i], to);
+			}
+		}
+		d->pendingCount = 0;
+	}
+	if (!count && !wanted) {
+		return;
+	}
+	VkMemoryBarrier const m = { VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
+	d->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, wanted ? 1u : 0u, &m, 0, NULL, count, images);
+	if (cb == d->cb && wanted) {
 		d->barrierNeeded = false;
 	}
+}
+
+void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb) {
+	gvkBarrier(d, cb, NULL, 0, true);
 }
 
 // Returns the chunk's command buffer, beginning it (with nothing bound) if it hasn't been yet.
@@ -180,12 +265,24 @@ static VkClearValue clearOf(const struct VkTex* t, const float value[4]) {
 }
 
 // Begins the Vulkan render pass on the targets, starting the way the pass says or, when resuming, with
-// what was already drawn.
-static bool activate(struct VkDev* d, bool resume) {
+// what was already drawn. The targets and uses (what the draw samples) change to their layouts first.
+static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 	VkCommandBuffer cb = gvkMain(d);
-	if (d->barrierNeeded) {
-		gvkFullBarrier(d, cb);
+	bool const resume = d->pass.begun;
+	struct VkUse all[ATTACHMENTS + GFX_BINDINGS_MAX];
+	int count = 0;
+	for (int i = 0; i < n; ++i) {
+		all[count++] = uses[i];
 	}
+	for (int i = 0; i < ATTACHMENTS; ++i) {
+		struct VkTex* t = d->pass.textures[i];
+		if (t) {
+			int const use = (d->pass.general >> i) & 1 ? USE_GENERAL : USE_TARGET;
+			all[count++] = (struct VkUse) { t, gvkLayoutFor(t, use) };
+		}
+	}
+	gvkBarrier(d, cb, all, count, d->barrierNeeded);
+	d->pass.begun = true;
 	if (resume && d->pass.discards && !d->pass.warned) {
 		gfxLog(&d->base, "a pass with a discarded target went on after something outside it: what it drew there is lost");
 		d->pass.warned = true;
@@ -212,7 +309,7 @@ static bool activate(struct VkDev* d, bool resume) {
 		uint32_t colors = 0;
 		for (int i = 0; i < ATTACHMENTS; ++i) {
 			if (d->pass.textures[i]) {
-				attachments[i] = (VkRenderingAttachmentInfo) { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, views[i], VK_IMAGE_LAYOUT_GENERAL,
+				attachments[i] = (VkRenderingAttachmentInfo) { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, views[i], d->pass.textures[i]->layout,
 					                                           VK_RESOLVE_MODE_NONE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED,
 					                                           ops[loads[i] <= GFX_DISCARD ? loads[i] : 0],
 					                                           stores[i] ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE, clears[i] };
@@ -233,6 +330,7 @@ static bool activate(struct VkDev* d, bool resume) {
 			struct VkTex const* t = d->pass.textures[i];
 			key.formats[i] = t ? t->vkFormat : VK_FORMAT_UNDEFINED;
 			key.loads[i] = t ? loads[i] : 0, key.stores[i] = stores[i];
+			key.general |= (uint8_t) (t && t->layout == VK_IMAGE_LAYOUT_GENERAL ? 1u << i : 0u);
 			if (t) {
 				ordered[count++] = clears[i];
 			}
@@ -462,16 +560,64 @@ bool gvkTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds) {
 
 // ---- Transfers
 
-// Returns the chunk's command buffer for a copy. The pass is ended for it, and the copy waits for what
-// came before.
-VkCommandBuffer gvkTransfer(struct VkDev* d) {
+// Checks whether a texture is a target of the open pass that hasn't begun yet and will start by clearing
+// or discarding it. A copy that touches it has to come after that, as it did when the pass began at
+// gfxBeginPass.
+static bool beginsBefore(struct VkDev* d, const struct VkTex* t) {
+	for (int i = 0; d->pass.open && !d->pass.begun && i < ATTACHMENTS; ++i) {
+		struct GfxTarget const* target = i < GFX_TARGETS_MAX ? &d->pass.desc.colors[i] : &d->pass.desc.depth;
+		if (d->pass.textures[i] == t && target->load != GFX_LOAD) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Returns the chunk's command buffer for a copy, with its textures in the layouts it needs. The pass is
+// ended for it, and the copy waits for what came before.
+VkCommandBuffer gvkTransferUsing(struct VkDev* d, const struct VkUse* uses, int n) {
+	for (int i = 0; i < n; ++i) {
+		if (beginsBefore(d, uses[i].t)) {
+			activate(d, NULL, 0);
+			break;
+		}
+	}
 	suspend(d);
 	VkCommandBuffer const cb = gvkMain(d);
-	if (d->barrierNeeded) {
-		gvkFullBarrier(d, cb);
+	for (int i = 0; i < n; ++i) {
+		uses[i].t->used = d->chunk;
 	}
+	gvkBarrier(d, cb, uses, n, d->barrierNeeded);
 	d->barrierNeeded = true;
 	return cb;
+}
+
+VkCommandBuffer gvkTransfer(struct VkDev* d) {
+	return gvkTransferUsing(d, NULL, 0);
+}
+
+// Returns a command buffer for a copy into a texture. If the chunk's commands haven't used the texture,
+// the copy goes ahead of them so the pass can carry on; otherwise it goes in order with them. Call
+// gvkTransferDone after the copy.
+VkCommandBuffer gvkTransferIntoTexture(struct VkDev* d, struct VkTex* t) {
+	struct VkUse const use = { t, gvkLayoutFor(t, USE_INTO) };
+	if (t->used == d->chunk || beginsBefore(d, t)) {
+		return gvkTransferUsing(d, &use, 1);
+	}
+	bool const began = !d->early;
+	VkCommandBuffer const cb = early(d);
+	gvkBarrier(d, cb, &use, 1, !began && t->early == d->chunk);
+	t->early = d->chunk;
+	return cb;
+}
+
+// A copy that runs ahead of the chunk's commands leaves its texture in the layout it's next used in, so
+// a pass the chunk has going doesn't have to end for it.
+void gvkTransferDone(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t) {
+	if (cb == d->early) {
+		struct VkUse const use = { t, restingLayout(t) };
+		gvkBarrier(d, cb, &use, 1, false);
+	}
 }
 
 // Returns a command buffer for a copy into the object that used and early belong to. If the chunk's
@@ -536,9 +682,7 @@ void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	d->viewport = (VkViewport) { 0.0f, 0.0f, (float) width, (float) height, 0.0f, 1.0f };
 	d->scissor = (VkRect2D) { { 0, 0 }, { (uint32_t) width, (uint32_t) height } };
 	d->bound.viewport = d->bound.scissor = false;
-	if (!activate(d, false)) {
-		d->pass.open = false;
-	}
+	// The Vulkan render pass begins at the first draw or clear.
 }
 
 void gvkEndPass(GfxDevice* device) {
@@ -546,8 +690,26 @@ void gvkEndPass(GfxDevice* device) {
 	if (!d->pass.open) {
 		return;
 	}
+	// A pass with no draws still does the clears it starts with.
+	bool clears = false;
+	for (int i = 0; !d->pass.begun && i < ATTACHMENTS; ++i) {
+		struct GfxTarget const* target = i < GFX_TARGETS_MAX ? &d->pass.desc.colors[i] : &d->pass.desc.depth;
+		clears |= d->pass.textures[i] && target->load == GFX_CLEAR;
+	}
+	if (clears) {
+		activate(d, NULL, 0);
+	}
 	suspend(d);
 	d->pass.open = false;
+	// Targets that can be sampled move to their sampled layout at the next barrier, so a later pass that
+	// samples them doesn't have to end for it.
+	for (int i = 0; d->pass.begun && i < ATTACHMENTS; ++i) {
+		struct VkTex* t = d->pass.textures[i];
+		if (t && (t->usage & GFX_TEXTURE_SAMPLED) && d->pendingCount < PENDING_MAX) {
+			gvkForgetPending(d, t);
+			d->pending[d->pendingCount++] = t;
+		}
+	}
 	// A tiler only starts drawing a pass once it has all of it.
 	if (d->chunkDraws) {
 		submit(d, false);
@@ -600,7 +762,7 @@ void gvkClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 	}
 	int const x1 = x + width < d->pass.width ? x + width : d->pass.width, y1 = y + height < d->pass.height ? y + height : d->pass.height;
 	x = x < 0 ? 0 : x, y = y < 0 ? 0 : y;
-	if (x >= x1 || y >= y1 || (!d->pass.active && !activate(d, true))) {
+	if (x >= x1 || y >= y1 || (!d->pass.active && !activate(d, NULL, 0))) {
 		return;
 	}
 	VkClearAttachment const attachment = { t->aspect, target < 0 ? 0 : (uint32_t) target, clearOf(t, value) };
@@ -834,6 +996,31 @@ static void setDynamic(struct VkDev* d) {
 	d->bound.dynamic = true;
 }
 
+// Lists the textures the program reads or writes (a stand-in where nothing is bound) with the layouts it
+// uses them in. For a draw, a texture that's also a target of the pass goes in the general layout, and
+// so does that target.
+static int bindingUses(struct VkDev* d, struct VkUse* uses, bool draw) {
+	struct VkProg* p = d->program;
+	int n = 0;
+	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
+		enum GfxBindingType const type = p->bindings[i];
+		if (type != GFX_BIND_TEXTURE && type != GFX_BIND_STORAGE_TEXTURE) {
+			continue;
+		}
+		struct Slot const* s = &d->slots[i];
+		struct VkTex* t = s->type == type && s->texture ? s->texture : d->dummyTexture;
+		int use = type == GFX_BIND_TEXTURE ? USE_SAMPLED : USE_STORAGE;
+		for (int k = 0; draw && k < ATTACHMENTS; ++k) {
+			if (d->pass.textures[k] == t) {
+				use = USE_GENERAL;
+				d->pass.general |= 1u << k;
+			}
+		}
+		uses[n++] = (struct VkUse) { t, gvkLayoutFor(t, use) };
+	}
+	return n;
+}
+
 static bool drawReady(struct VkDev* d) {
 	if (!d->pass.open) {
 		gfxFail(&d->base, "a draw outside a pass");
@@ -843,7 +1030,23 @@ static bool drawReady(struct VkDev* d) {
 		gfxFail(&d->base, "a draw with no vertex and fragment program");
 		return false;
 	}
-	if ((!d->pass.active && !activate(d, true)) || !ready(d, 0)) {
+	// What the draw samples changes layout outside the pass: before the pass begins or resumes, or, for a
+	// texture first sampled after the pass has begun and in another layout, by ending the pass for a
+	// moment.
+	struct VkUse uses[GFX_BINDINGS_MAX];
+	int n = 0;
+	if (!d->pass.active || d->bound.program[0] != d->program || d->bound.slotsVersion[0] != d->slotsVersion) {
+		unsigned const general = d->pass.general;
+		n = bindingUses(d, uses, true);
+		bool changes = d->pass.general != general;
+		for (int i = 0; i < n && !changes; ++i) {
+			changes = !uses[i].t->fixed && uses[i].t->layout != uses[i].layout;
+		}
+		if (changes) {
+			suspend(d);
+		}
+	}
+	if ((!d->pass.active && !activate(d, uses, n)) || !ready(d, 0)) {
 		return false;
 	}
 	VkCommandBuffer const cb = d->cb;
@@ -928,9 +1131,12 @@ void gvkDispatch(GfxDevice* device, int x, int y, int z) {
 	}
 	suspend(d);
 	VkCommandBuffer const cb = gvkMain(d);
-	if (d->barrierNeeded) {
-		gvkFullBarrier(d, cb);
+	struct VkUse uses[GFX_BINDINGS_MAX];
+	int const n = bindingUses(d, uses, false);
+	for (int i = 0; i < n; ++i) {
+		uses[i].t->used = d->chunk;
 	}
+	gvkBarrier(d, cb, uses, n, d->barrierNeeded);
 	if (!ready(d, 1)) {
 		return;
 	}

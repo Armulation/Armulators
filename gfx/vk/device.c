@@ -779,13 +779,15 @@ void gfxVkShow(GfxDevice* device, GfxTexture* picture) {
 		gvkEndPass(device);
 	}
 	// The frontend's commands follow these on the queue, so the second half of this barrier is for them.
-	gvkFullBarrier(d, gvkMain(d));
+	// The frontend samples the picture, so it goes in the sampled layout.
+	struct VkUse const use = { t, gvkLayoutFor(t, USE_SAMPLED) };
+	gvkBarrier(d, gvkMain(d), &use, 1, true);
 	t->used = d->chunk;
 	gvkFlush(device);
 	if (d->frontend) {
 		struct retro_vulkan_image* image = &d->pictures[d->picture].image;
 		*image = (struct retro_vulkan_image) {
-			t->view, VK_IMAGE_LAYOUT_GENERAL,
+			t->view, t->layout,
 			{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->image, VK_IMAGE_VIEW_TYPE_2D, t->vkFormat,
 			  { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY },
 			  { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } },

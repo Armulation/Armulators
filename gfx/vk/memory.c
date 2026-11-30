@@ -325,27 +325,24 @@ struct VkTex* gvkTextureMake(struct VkDev* d, const struct GfxTextureInfo* info)
 	}
 	t->vkFormat = format, t->format = info->format;
 	t->width = info->width, t->height = info->height, t->samples = samples, t->usage = use;
-	t->layout = VK_IMAGE_LAYOUT_GENERAL, t->owns = OWNS_IMAGE | OWNS_VIEW;
+	t->layout = VK_IMAGE_LAYOUT_UNDEFINED, t->owns = OWNS_IMAGE | OWNS_VIEW;
+	GVK_LINK(d->textures, t);
 
-	// Move it into the general layout it stays in and clear its pixels to zero. Vulkan memory comes with
-	// whatever it last held, and pixels the renderer reads before drawing them must be the same on every
-	// run. A transient texture has no pixels of its own until a pass clears them.
-	VkCommandBuffer cb = gvkTransferInto(d, &t->used, &t->early);
-	VkImageMemoryBarrier b = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-		                       VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->image,
-		                       { t->aspect, 0, 1, 0, 1 } };
-	d->vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+	// Clear its pixels to zero. Vulkan memory comes with whatever it last held, and pixels the renderer
+	// reads before drawing them must be the same on every run. A transient texture has no pixels of its
+	// own until a pass clears them, and it gets its layout then.
 	if (!transient) {
+		VkCommandBuffer cb = gvkTransferIntoTexture(d, t);
 		VkImageSubresourceRange const all = { t->aspect, 0, 1, 0, 1 };
 		if (depth) {
 			VkClearDepthStencilValue const far = { 1.0f, 0 };
-			d->vk.CmdClearDepthStencilImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &far, 1, &all);
+			d->vk.CmdClearDepthStencilImage(cb, t->image, t->layout, &far, 1, &all);
 		} else {
 			VkClearColorValue const zero = { { 0, 0, 0, 0 } };
-			d->vk.CmdClearColorImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+			d->vk.CmdClearColorImage(cb, t->image, t->layout, &zero, 1, &all);
 		}
+		gvkTransferDone(d, cb, t);
 	}
-	GVK_LINK(d->textures, t);
 	return t;
 }
 
@@ -397,6 +394,7 @@ void gvkDestroyTexture(GfxDevice* device, GfxTexture* texture) {
 		}
 	}
 	forget(d, t);
+	gvkForgetPending(d, t);
 	gvkForgetView(d, t->view);
 	gvkGarbage(d, GARBAGE_TEXTURE, t, 0);
 }
@@ -432,7 +430,17 @@ void gvkUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 		memcpy(p + (size_t) i * row, (const uint8_t*) pixels + (size_t) i * pitch, row);
 	}
 	VkBufferImageCopy const region = { from.offset, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { x, y, 0 }, { (uint32_t) width, (uint32_t) height, 1 } };
-	d->vk.CmdCopyBufferToImage(gvkTransferInto(d, &t->used, &t->early), BUF(from.buffer)->buffer, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+	VkCommandBuffer const cb = gvkTransferIntoTexture(d, t);
+	d->vk.CmdCopyBufferToImage(cb, BUF(from.buffer)->buffer, t->image, t->layout, 1, &region);
+	gvkTransferDone(d, cb, t);
+}
+
+// Puts a copy's two textures in the layouts it reads and writes them in. If both are the same texture,
+// it goes in the general layout, which allows both.
+static VkCommandBuffer copying(struct VkDev* d, struct VkTex* to, struct VkTex* from) {
+	struct VkUse const uses[2] = { { from, gvkLayoutFor(from, to == from ? USE_GENERAL : USE_FROM) },
+		                           { to, gvkLayoutFor(to, to == from ? USE_GENERAL : USE_INTO) } };
+	return gvkTransferUsing(d, uses, 2);
 }
 
 void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height) {
@@ -445,11 +453,10 @@ void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
 		gfxFail(device, "a copy between formats of other sizes");
 		return;
 	}
-	VkCommandBuffer cb = gvkTransfer(d);
-	a->used = b->used = d->chunk;
+	VkCommandBuffer cb = copying(d, a, b);
 	VkImageCopy const copy = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { fromX, fromY, 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { toX, toY, 0 },
 		                       { (uint32_t) width, (uint32_t) height, 1 } };
-	d->vk.CmdCopyImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, a->image, VK_IMAGE_LAYOUT_GENERAL, 1, &copy);
+	d->vk.CmdCopyImage(cb, b->image, b->layout, a->image, a->layout, 1, &copy);
 }
 
 void gvkBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxTexture* from, const int fromRect[4], enum GfxFilter filter) {
@@ -464,13 +471,12 @@ void gvkBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxT
 		gfxFail(device, "the GPU can't blit between these formats");
 		return;
 	}
-	VkCommandBuffer cb = gvkTransfer(d);
-	a->used = b->used = d->chunk;
+	VkCommandBuffer cb = copying(d, a, b);
 	VkImageBlit const blit = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
 		                       { { fromRect[0], fromRect[1], 0 }, { fromRect[0] + fromRect[2], fromRect[1] + fromRect[3], 1 } },
 		                       { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
 		                       { { toRect[0], toRect[1], 0 }, { toRect[0] + toRect[2], toRect[1] + toRect[3], 1 } } };
-	d->vk.CmdBlitImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, a->image, VK_IMAGE_LAYOUT_GENERAL, 1, &blit,
+	d->vk.CmdBlitImage(cb, b->image, b->layout, a->image, a->layout, 1, &blit,
 	                   filter == GFX_LINEAR ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
 }
 
@@ -481,11 +487,11 @@ void gvkClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4
 		gfxFail(device, "a transient texture is cleared by a pass");
 		return;
 	}
-	VkCommandBuffer cb = gvkTransferInto(d, &t->used, &t->early);
+	VkCommandBuffer cb = gvkTransferIntoTexture(d, t);
 	VkImageSubresourceRange const all = { t->aspect, 0, 1, 0, 1 };
 	if (gfxFormatIsDepth(t->format)) {
 		VkClearDepthStencilValue const v = { value[0], (uint32_t) value[1] };
-		d->vk.CmdClearDepthStencilImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &all);
+		d->vk.CmdClearDepthStencilImage(cb, t->image, t->layout, &v, 1, &all);
 	} else {
 		VkClearColorValue v;
 		for (int i = 0; i < 4; ++i) {
@@ -495,8 +501,9 @@ void gvkClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4
 				v.float32[i] = value[i];
 			}
 		}
-		d->vk.CmdClearColorImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &all);
+		d->vk.CmdClearColorImage(cb, t->image, t->layout, &v, 1, &all);
 	}
+	gvkTransferDone(d, cb, t);
 }
 
 // ---- Readbacks
@@ -533,10 +540,10 @@ void gvkReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* textur
 		gfxFail(device, "a readback too small for what it reads");
 		return;
 	}
-	VkCommandBuffer cb = gvkTransfer(d);
-	t->used = d->chunk;
+	struct VkUse const use = { t, gvkLayoutFor(t, USE_FROM) };
+	VkCommandBuffer cb = gvkTransferUsing(d, &use, 1);
 	VkBufferImageCopy const region = { 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { x, y, 0 }, { (uint32_t) width, (uint32_t) height, 1 } };
-	d->vk.CmdCopyImageToBuffer(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, r->buffer.buffer, 1, &region);
+	d->vk.CmdCopyImageToBuffer(cb, t->image, t->layout, r->buffer.buffer, 1, &region);
 	r->serial = d->serial;
 }
 

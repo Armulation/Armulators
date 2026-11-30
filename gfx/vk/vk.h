@@ -127,11 +127,23 @@ struct VkTex {
 	VmaAllocation allocation;
 	uint64_t used, early;
 	struct VkTex *prev, *next;
-	// layout is the layout it's sampled in: general, or a core's image's own. owns says which parts the
-	// device destroys; it doesn't own a swapchain's image or a core's view.
+	// layout is the layout the commands recorded so far leave it in (see "Layouts" in commands.c).
+	// fixed marks a core's image, which always stays in the layout the core gave it. owns says which
+	// parts the device destroys; it doesn't own a swapchain's image or a core's view.
 	VkImageLayout layout;
+	bool fixed;
 	uint8_t owns;
 };
+
+// A texture and the layout a command needs it in.
+struct VkUse {
+	struct VkTex* t;
+	VkImageLayout layout;
+};
+enum { USE_SAMPLED, USE_STORAGE, USE_TARGET, USE_FROM, USE_INTO, USE_PRESENT, USE_GENERAL };
+// Room for textures whose layout changes at the next barrier (a pass's targets that can be sampled, once
+// the pass ends).
+enum { PENDING_MAX = 16 };
 
 enum { OWNS_IMAGE = 1, OWNS_VIEW = 2, SWAP_IMAGES = 8 };
 
@@ -221,6 +233,9 @@ struct PassKey {
 	VkFormat formats[ATTACHMENTS];
 	uint8_t samples;
 	uint8_t loads[ATTACHMENTS], stores[ATTACHMENTS];
+	// Attachments used in the general layout instead of the attachment layout (a storage texture, or one
+	// the pass also samples).
+	uint8_t general;
 };
 
 struct PassEntry {
@@ -328,11 +343,18 @@ struct VkDev {
 	// Set when the next command has to wait for the ones before it.
 	bool barrierNeeded;
 	int chunkDraws;
+	// Textures to move to the layout they're read in at the next barrier on the chunk's command buffer
+	// (a pass's targets that can be sampled, once the pass ends).
+	struct VkTex* pending[PENDING_MAX];
+	int pendingCount;
 
-	// The current pass. It's open from gfxBeginPass to gfxEndPass, and active while a Vulkan render pass is
-	// running, not while something outside the pass has ended it for a moment.
+	// The current pass. It's open from gfxBeginPass to gfxEndPass. It's begun once its first Vulkan render
+	// pass starts, at the first draw or clear, so whatever that draw samples changes layout before it.
+	// It's active while a Vulkan render pass is running, and not while something outside the pass has
+	// ended it for a moment. general has the targets the pass also samples.
 	struct {
-		bool open, active, discards, warned;
+		bool open, begun, active, discards, warned;
+		unsigned general;
 		struct GfxPass desc;
 		struct VkTex* textures[ATTACHMENTS];
 		int width, height;
@@ -482,8 +504,14 @@ void gvkTurnsFree(struct VkDev* d);
 void gvkGarbage(struct VkDev* d, int kind, void* object, uint64_t handle);
 VkCommandBuffer gvkMain(struct VkDev* d);
 VkCommandBuffer gvkTransfer(struct VkDev* d);
+VkCommandBuffer gvkTransferUsing(struct VkDev* d, const struct VkUse* uses, int n);
 VkCommandBuffer gvkTransferInto(struct VkDev* d, uint64_t* used, uint64_t* early);
+VkCommandBuffer gvkTransferIntoTexture(struct VkDev* d, struct VkTex* t);
+void gvkTransferDone(struct VkDev* d, VkCommandBuffer cb, struct VkTex* t);
 void gvkFullBarrier(struct VkDev* d, VkCommandBuffer cb);
+VkImageLayout gvkLayoutFor(const struct VkTex* t, int use);
+void gvkBarrier(struct VkDev* d, VkCommandBuffer cb, const struct VkUse* uses, int n, bool wanted);
+void gvkForgetPending(struct VkDev* d, const struct VkTex* t);
 void gvkWaitTurn(struct VkDev* d, uint64_t serial);
 void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass);
 void gvkEndPass(GfxDevice* device);

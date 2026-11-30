@@ -524,7 +524,7 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 	static const VkAttachmentLoadOp loads[] = { [GFX_LOAD] = VK_ATTACHMENT_LOAD_OP_LOAD, [GFX_CLEAR] = VK_ATTACHMENT_LOAD_OP_CLEAR,
 		                                        [GFX_DISCARD] = VK_ATTACHMENT_LOAD_OP_DONT_CARE };
 	VkAttachmentDescription attachments[ATTACHMENTS];
-	VkAttachmentReference colors[GFX_TARGETS_MAX], depth = { 0, VK_IMAGE_LAYOUT_GENERAL };
+	VkAttachmentReference colors[GFX_TARGETS_MAX], depth = { 0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
 	uint32_t count = 0, colorCount = 0;
 	bool hasDepth = false;
 	for (int i = 0; i < ATTACHMENTS; ++i) {
@@ -536,14 +536,19 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 		bool const stencil = f == VK_FORMAT_D24_UNORM_S8_UINT || f == VK_FORMAT_D32_SFLOAT_S8_UINT;
 		VkAttachmentLoadOp const load = loads[key->loads[i] <= GFX_DISCARD ? key->loads[i] : 0];
 		VkAttachmentStoreOp const store = key->stores[i] ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+		// The attachment starts and ends in the layout it's already in, because commands.c does the layout
+		// changes.
+		VkImageLayout const layout = (key->general >> i) & 1 ? VK_IMAGE_LAYOUT_GENERAL
+		                             : isDepth             ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+		                                                   : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 		attachments[count] = (VkAttachmentDescription) { 0, f, (VkSampleCountFlagBits) (key->samples ? key->samples : 1), load, store,
 			                                             stencil ? load : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-			                                             stencil ? store : VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_IMAGE_LAYOUT_GENERAL,
-			                                             VK_IMAGE_LAYOUT_GENERAL };
+			                                             stencil ? store : VK_ATTACHMENT_STORE_OP_DONT_CARE, layout, layout };
 		if (isDepth) {
-			depth.attachment = count, hasDepth = true;
+			depth = (VkAttachmentReference) { count, layout };
+			hasDepth = true;
 		} else {
-			colors[colorCount++] = (VkAttachmentReference) { count, VK_IMAGE_LAYOUT_GENERAL };
+			colors[colorCount++] = (VkAttachmentReference) { count, layout };
 		}
 		++count;
 	}
