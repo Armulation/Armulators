@@ -97,6 +97,7 @@ static retro_proc_address_t procAddress(const char* name) {
 }
 
 bool hwAsk(struct retro_hw_render_callback* callback) {
+	if (callback->context_type == RETRO_HW_CONTEXT_VULKAN) return hwVulkanAsk(callback);
 	bool const es = callback->context_type == RETRO_HW_CONTEXT_OPENGLES2 || callback->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
 	                callback->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION;
 	bool const desktop = callback->context_type == RETRO_HW_CONTEXT_OPENGL || callback->context_type == RETRO_HW_CONTEXT_OPENGL_CORE;
@@ -178,6 +179,7 @@ static bool sizeFramebuffer(unsigned width, unsigned height) {
 }
 
 bool hwResize(const struct retro_game_geometry* geometry) {
+	if (hwVulkanRunning()) return hwVulkanResize(geometry);
 	if (!context) return true;
 	if (geometry->max_width == framebufferWidth && geometry->max_height == framebufferHeight) return true;
 	hwBegin();
@@ -188,6 +190,7 @@ bool hwResize(const struct retro_game_geometry* geometry) {
 }
 
 void hwStop(void) {
+	hwVulkanStop();
 	if (context) {
 		hwBegin();
 		if (hw.context_destroy) {
@@ -209,6 +212,7 @@ void hwStop(void) {
 // After the game loads: the context the core asked for, its framebuffer as large as the core's
 // largest picture, and the core told it has them.
 bool hwStart(const struct retro_game_geometry* geometry) {
+	if (!hwVulkanStart(geometry)) return false;
 	if (!asked) {
 		return true;
 	}
@@ -264,12 +268,13 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 }
 
 bool hwRunning(void) {
-	return context != NULL;
+	return context != NULL || hwVulkanRunning();
 }
 
 // The frame the core drew, as XRGB8888 rows from the top (pitch width * 4), with the core's context
 // current.
 const void* hwRead(unsigned width, unsigned height) {
+	if (hwVulkanRunning()) return hwVulkanRead(width, height);
 	if (!context || !width || !height || width > framebufferWidth || height > framebufferHeight) return NULL;
 	size_t const size = (size_t) width * height * 4;
 	if (size > pictureSize) {

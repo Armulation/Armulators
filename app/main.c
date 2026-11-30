@@ -449,6 +449,10 @@ static bool environment(unsigned command, void* data) {
 		return hwPreferred(data);
 	case RETRO_ENVIRONMENT_SET_HW_RENDER:
 		return hwAsk(data);
+	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
+	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
+		return hwVulkanEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
 		return true;
 	case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
