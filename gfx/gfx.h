@@ -76,6 +76,12 @@ struct GfxCaps {
 	bool dynamicRendering, pushDescriptors, rasterizationOrder, dynamicState, dynamicBlend;
 	// Whether there are GPU timers (gfxCreateTimer), and whether two can run at once.
 	bool timers, timersOverlap;
+	// Framebuffer fetch: a fragment program can read the pixel it draws over (GFX_BIND_TARGET), as the
+	// earlier primitives in the pass left it.
+	bool framebufferFetch;
+	// The backend is GL. GL drivers spend more CPU time on each draw than Vulkan drivers do, so a renderer
+	// may want to trade fewer draws for more GPU work.
+	bool gl;
 };
 
 // GPU memory in bytes, for a renderer to choose its resolution and cache sizes by. used is what the
@@ -147,6 +153,9 @@ enum {
 	// or multisampled target the pass discards. A tiler keeps it on the chip and never in memory. It's
 	// never sampled, copied, uploaded to or read back. Its contents start undefined, so a pass clears it.
 	GFX_TEXTURE_TRANSIENT = 8,
+	// With TARGET: a color target that the programs drawing into it also read (GFX_BIND_TARGET), where
+	// the GPU has framebuffer fetch.
+	GFX_TEXTURE_FETCHED = 16,
 };
 
 struct GfxTextureInfo {
@@ -192,6 +201,12 @@ enum GfxBindingType {
 	GFX_BIND_TEXTURE,
 	// A storage image (image2D).
 	GFX_BIND_STORAGE_TEXTURE,
+	// The pass's color target 0 at the fragment's position, as the primitives drawn before it left it.
+	// The shader declares a subpassInput with input_attachment_index 0 and reads it with subpassLoad
+	// (framebuffer fetch, EXT_shader_framebuffer_fetch on GL). Nothing is bound to it. It's only for
+	// fragment programs, only where gfxCaps' framebufferFetch is set, and the target must be
+	// GFX_TEXTURE_FETCHED with one sample.
+	GFX_BIND_TARGET,
 };
 
 // A shader as armulators_spirv builds it: its SPIR-V for Vulkan, and its GLSL for GL (the struct

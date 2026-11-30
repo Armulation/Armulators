@@ -75,16 +75,17 @@ static bool loadDevice(struct VkDev* d) {
 // for VkDeviceCreateInfo.
 struct Choice {
 	uint32_t family, presentFamily;
-	const char* extensions[8];
+	const char* extensions[12];
 	uint32_t extensionCount;
 	VkPhysicalDeviceFeatures features;
 	VkPhysicalDeviceFeatures2 features2;
 	VkPhysicalDeviceDynamicRenderingFeatures dynamic;
 	VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT order;
+	VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR localRead;
 	VkPhysicalDeviceExtendedDynamicStateFeaturesEXT state;
 	VkPhysicalDeviceExtendedDynamicState2FeaturesEXT state2;
 	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT state3;
-	bool useFeatures2, pushDescriptors, memoryBudget, dynamicRendering, ordered;
+	bool useFeatures2, pushDescriptors, memoryBudget, dynamicRendering, ordered, localReads;
 	bool dynamicState, dynamicState2, dynamicBlend, dynamicCore;
 	float priority;
 	VkDeviceQueueCreateInfo queues[2];
@@ -180,6 +181,8 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	bool const stateExtension = allowState && !stateCore && hasExtension(list, count, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
 	bool const state2Extension = allowState && !stateCore && hasExtension(list, count, VK_EXT_EXTENDED_DYNAMIC_STATE_2_EXTENSION_NAME);
 	bool const state3Extension = allowState && hasExtension(list, count, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+	// With dynamic rendering, a draw reads the target it draws into through this and rasterization order.
+	bool const localReadExtension = hasExtension(list, count, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
 	c->dynamicState = c->dynamicState2 = c->dynamicCore = stateCore;
 	free(list);
 
@@ -195,12 +198,14 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	PFN_vkGetPhysicalDeviceFeatures2 features2 = (PFN_vkGetPhysicalDeviceFeatures2) get(
 	    instance, p.apiVersion >= VK_API_VERSION_1_1 ? "vkGetPhysicalDeviceFeatures2" : "vkGetPhysicalDeviceFeatures2KHR");
 	bool const wantDynamic = allowDynamic && p.apiVersion >= VK_API_VERSION_1_3 && version >= VK_API_VERSION_1_3;
+	bool const wantLocalRead = wantDynamic && order && localReadExtension;
 	if (features2 && (wantDynamic || order || stateExtension || state2Extension || state3Extension)) {
 		// Ask what the GPU has, chaining only the structures its version or extensions know about.
 		VkPhysicalDeviceDynamicRenderingFeatures dynamic = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, NULL, VK_FALSE };
 		VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT ordered = {
 			VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT, NULL, VK_FALSE, VK_FALSE, VK_FALSE
 		};
+		VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR reads = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR, NULL, VK_FALSE };
 		VkPhysicalDeviceExtendedDynamicStateFeaturesEXT state = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, NULL, VK_FALSE };
 		VkPhysicalDeviceExtendedDynamicState2FeaturesEXT state2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT };
 		VkPhysicalDeviceExtendedDynamicState3FeaturesEXT state3 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT };
@@ -212,6 +217,7 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	}
 		CHAIN(wantDynamic, dynamic)
 		CHAIN(order, ordered)
+		CHAIN(wantLocalRead, reads)
 		CHAIN(stateExtension, state)
 		CHAIN(state2Extension, state2)
 		CHAIN(state3Extension, state3)
@@ -253,6 +259,14 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 			next = &c->order;
 			c->extensions[c->extensionCount++] = order;
 			c->ordered = true;
+		}
+		if (c->dynamicRendering && c->ordered && wantLocalRead && reads.dynamicRenderingLocalRead) {
+			c->localRead = (VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR) {
+				VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR, next, VK_TRUE
+			};
+			next = &c->localRead;
+			c->extensions[c->extensionCount++] = VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME;
+			c->localReads = true;
 		}
 		if (next) {
 			c->features2 = (VkPhysicalDeviceFeatures2) { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, next, c->features };
@@ -436,6 +450,7 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 	d->memoryBudget = c.memoryBudget;
 	d->dynamicState = c.dynamicState, d->dynamicState2 = c.dynamicState2, d->dynamicBlend = c.dynamicBlend, d->dynamicCore = c.dynamicCore;
 	d->dynamicRendering = c.dynamicRendering;
+	d->localRead = c.localReads;
 	d->base.caps.rasterizationOrder = c.ordered;
 	d->base.caps.fragmentStores = c.features.fragmentStoresAndAtomics;
 	d->own = true;
@@ -623,6 +638,7 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 		return fail(error, errorSize, "Vulkan device functions missing");
 	}
 	d->dynamicRendering = d->dynamicRendering && d->vk.CmdBeginRendering && d->vk.CmdEndRendering;
+	d->localRead = d->localRead && d->dynamicRendering && d->base.caps.rasterizationOrder;
 	d->pushDescriptors = d->pushDescriptors && d->vk.CmdPushDescriptorSetKHR;
 	// Each feature also needs all of its functions, in case the driver left one out.
 	d->dynamicState = d->dynamicState && d->vk.CmdSetCullMode && d->vk.CmdSetFrontFace && d->vk.CmdSetPrimitiveTopology &&
@@ -672,6 +688,8 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 	caps->pushDescriptors = d->pushDescriptors;
 	caps->dynamicState = d->dynamicState;
 	caps->dynamicBlend = d->dynamicBlend;
+	// Framebuffer fetch uses local read with dynamic rendering, or input attachments with render passes.
+	caps->framebufferFetch = d->base.caps.rasterizationOrder && (d->localRead || !d->dynamicRendering);
 	// Timers need a queue whose timestamps have valid bits and a GPU that reports the timestamp period.
 	VkQueueFamilyProperties families[16];
 	uint32_t const familyCount = queueFamilies(d->vk.GetPhysicalDeviceQueueFamilyProperties, d->gpu, families);

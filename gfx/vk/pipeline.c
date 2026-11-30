@@ -32,7 +32,8 @@ static uint8_t topologyClass(uint8_t t) {
 // Builds the key a pipeline is made from. Fields the state's switches turn off are zero, and so are the
 // ones set at draw time (dynamic state, and always the stencil masks), so states that only differ there
 // share a pipeline.
-static void keyOf(const struct VkDev* d, const struct VkProg* p, const struct GfxState* s, const struct GfxLayout* l, struct PipeKey* k) {
+static void keyOf(const struct VkDev* d, const struct VkProg* p, const struct GfxState* s, const struct GfxLayout* l, bool fetchPass,
+                  struct PipeKey* k) {
 	memset(k, 0, sizeof *k);
 	k->program = p->id;
 	for (int i = 0; i < p->specs; ++i) {
@@ -41,6 +42,8 @@ static void keyOf(const struct VkDev* d, const struct VkProg* p, const struct Gf
 	if (p->compute) {
 		return;
 	}
+	// With dynamic rendering, a pipeline works with any pass.
+	k->fetchPass = fetchPass && !d->dynamicRendering;
 	for (int i = 0; i < GFX_TARGETS_MAX; ++i) {
 		k->colors[i] = (uint8_t) l->colors[i];
 	}
@@ -103,10 +106,11 @@ static int colorCount(const struct GfxLayout* l) {
 }
 
 // Returns a render pass compatible with the passes the pipeline will draw in. That depends on their
-// formats and samples.
-static VkRenderPass compatiblePass(struct VkDev* d, const struct GfxLayout* l) {
+// formats and samples, and on whether their draws read color target 0.
+static VkRenderPass compatiblePass(struct VkDev* d, const struct GfxLayout* l, bool fetch) {
 	struct PassKey key;
 	memset(&key, 0, sizeof key);
+	key.fetch = fetch, key.general = fetch;
 	for (int i = 0; i < GFX_TARGETS_MAX; ++i) {
 		key.formats[i] = l->colors[i] ? d->formats[l->colors[i]] : VK_FORMAT_UNDEFINED;
 	}
@@ -136,7 +140,7 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 		return pipeline;
 	}
 	struct PipeKey k;
-	keyOf(d, p, s, l, &k);
+	keyOf(d, p, s, l, false, &k);
 	uint8_t const* b = k.state;
 	VkPipelineShaderStageCreateInfo const stages[2] = {
 		{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, p->modules[0], "main", p->specs ? &spec : NULL },
@@ -170,8 +174,10 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 	for (int i = 0; i < colors; ++i) {
 		blends[i] = (VkPipelineColorBlendAttachmentState) { b[7], b[8], b[9], b[10], b[11], b[12], b[13], 15u & ~(unsigned) b[14] };
 	}
-	VkPipelineColorBlendStateCreateInfo const blend = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL, 0, VK_FALSE, VK_LOGIC_OP_COPY,
-		                                                (uint32_t) colors, blends, { 0, 0, 0, 0 } };
+	// A program that reads its target sees what earlier primitives drew there, without a barrier.
+	VkPipelineColorBlendStateCreateInfo const blend = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL,
+		                                                p->fetches ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0,
+		                                                VK_FALSE, VK_LOGIC_OP_COPY, (uint32_t) colors, blends, { 0, 0, 0, 0 } };
 	VkDynamicState dynamics[24] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
 		                            VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
 		                            VK_DYNAMIC_STATE_STENCIL_WRITE_MASK };
@@ -331,13 +337,13 @@ void gvkPipelinesFree(struct VkDev* d) {
 	d->pipeCapacity = 0;
 }
 
-VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout) {
+VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout, bool fetchPass) {
 	static const struct GfxState none = { 0 };
 	static const struct GfxLayout nothing = { { 0 }, 0, 0 };
 	state = state ? state : &none;
 	layout = layout ? layout : &nothing;
 	struct PipeKey key;
-	keyOf(d, p, state, layout, &key);
+	keyOf(d, p, state, layout, fetchPass, &key);
 	uint32_t const hash = hashBytes(&key, sizeof key);
 	pthread_mutex_lock(&d->lock);
 	struct Pipe* pipe = *find(d, &key, hash);
@@ -355,7 +361,7 @@ VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState*
 		gfxFail(&d->base, "out of memory");
 		return VK_NULL_HANDLE;
 	}
-	VkPipeline const made = make(d, p, state, layout, p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout));
+	VkPipeline const made = make(d, p, state, layout, p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout, key.fetchPass));
 	pthread_mutex_lock(&d->lock);
 	pipe->pipeline = made, pipe->status = made ? PIPE_READY : PIPE_FAILED;
 	pthread_cond_broadcast(&d->changed);
@@ -374,10 +380,10 @@ void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* s
 	state = state ? state : &none;
 	layout = layout && !p->compute ? layout : &nothing;
 	struct PipeKey key;
-	keyOf(d, p, state, layout, &key);
+	keyOf(d, p, state, layout, false, &key);
 	uint32_t const hash = hashBytes(&key, sizeof key);
 	// The render pass is looked up here, on the thread that keeps the cache of them.
-	VkRenderPass const pass = p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout);
+	VkRenderPass const pass = p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout, false);
 	pthread_mutex_lock(&d->lock);
 	if (!*find(d, &key, hash)) {
 		if (!d->workerStarted) {
@@ -411,6 +417,12 @@ GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 		gfxFail(device, "a program with more constants than gfx has");
 		return NULL;
 	}
+	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
+		if (info->bindings[i] == GFX_BIND_TARGET && (compute || !d->base.caps.framebufferFetch)) {
+			gfxFail(device, "%s reads its target, which needs a fragment program and framebuffer fetch", info->name ? info->name : "a program");
+			return NULL;
+		}
+	}
 	struct VkProg* p = calloc(1, sizeof *p);
 	if (!p) {
 		gfxFail(device, "out of memory");
@@ -428,12 +440,17 @@ GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 	}
 	static const VkDescriptorType types[] = { [GFX_BIND_UNIFORM] = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, [GFX_BIND_STORAGE] = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 		                                      [GFX_BIND_TEXTURE] = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-		                                      [GFX_BIND_STORAGE_TEXTURE] = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE };
+		                                      [GFX_BIND_STORAGE_TEXTURE] = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+		                                      [GFX_BIND_TARGET] = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT };
 	VkShaderStageFlags const stages = compute ? VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL_GRAPHICS;
 	VkDescriptorSetLayoutBinding bindings[GFX_BINDINGS_MAX];
 	uint32_t count = 0;
 	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
-		if (p->bindings[i] > GFX_BIND_NONE && p->bindings[i] <= GFX_BIND_STORAGE_TEXTURE) {
+		if (p->bindings[i] == GFX_BIND_TARGET) {
+			// Only a fragment program can read an input attachment.
+			bindings[count++] = (VkDescriptorSetLayoutBinding) { (uint32_t) i, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+			p->fetches = true;
+		} else if (p->bindings[i] > GFX_BIND_NONE && p->bindings[i] <= GFX_BIND_STORAGE_TEXTURE) {
 			bindings[count++] = (VkDescriptorSetLayoutBinding) { (uint32_t) i, types[p->bindings[i]], 1, stages, NULL };
 		} else {
 			p->bindings[i] = GFX_BIND_NONE;
@@ -552,7 +569,19 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 		}
 		++count;
 	}
-	VkSubpassDescription const subpass = { 0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, NULL, colorCount, colors, NULL, hasDepth ? &depth : NULL, 0, NULL };
+	// In a fetching pass, draws read color 0 where they draw, once the earlier primitives there are done.
+	VkAttachmentReference const input = { 0, VK_IMAGE_LAYOUT_GENERAL };
+	bool const fetch = key->fetch && colorCount;
+	VkSubpassDescription const subpass = { fetch ? VK_SUBPASS_DESCRIPTION_RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_BIT_EXT : 0,
+		                                   VK_PIPELINE_BIND_POINT_GRAPHICS,
+		                                   fetch ? 1u : 0u,
+		                                   fetch ? &input : NULL,
+		                                   colorCount,
+		                                   colors,
+		                                   NULL,
+		                                   hasDepth ? &depth : NULL,
+		                                   0,
+		                                   NULL };
 	VkRenderPassCreateInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, attachments, 1, &subpass, 0, NULL };
 	VkRenderPass pass = VK_NULL_HANDLE;
 	if (d->passCount == d->passCapacity) {

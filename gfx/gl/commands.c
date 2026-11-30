@@ -45,6 +45,14 @@ GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 		return NULL;
 	}
 	p->compute = info->compute.words != NULL;
+	// Reading the target needs EXT_shader_framebuffer_fetch, in a fragment program.
+	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
+		if (info->bindings[i] == GFX_BIND_TARGET && (p->compute || !d->base.caps.framebufferFetch)) {
+			gfxFail(device, "%s reads its target, which needs a fragment program and framebuffer fetch", info->name ? info->name : "a program");
+			free(p);
+			return NULL;
+		}
+	}
 	p->glsl[0] = p->compute ? info->compute.glsl : info->vertex.glsl;
 	p->glsl[1] = p->compute ? NULL : info->fragment.glsl;
 	snprintf(p->name, sizeof p->name, "%s", info->name ? info->name : "a program");

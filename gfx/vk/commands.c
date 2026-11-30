@@ -131,7 +131,9 @@ static VkCommandBuffer take(struct VkDev* d) {
 // can be sampled move to their sampled layout at the next barrier after the pass ends.
 //
 // A storage texture stays in the general layout because Adreno doesn't compress those, and so does a
-// target the pass also samples. A core's image keeps the layout the core gave it.
+// target the pass also samples. A target the pass's draws read where they draw (framebuffer fetch) is
+// in the local read layout from then until the pass ends. A core's image keeps the layout the core
+// gave it.
 
 VkImageLayout gvkLayoutFor(const struct VkTex* t, int use) {
 	if (t->fixed) {
@@ -150,6 +152,8 @@ VkImageLayout gvkLayoutFor(const struct VkTex* t, int use) {
 		return gfxFormatIsDepth(t->format) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 	case USE_FROM:
 		return VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	case USE_LOCAL_READ:
+		return VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR;
 	default:
 		return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 	}
@@ -277,7 +281,9 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 	for (int i = 0; i < ATTACHMENTS; ++i) {
 		struct VkTex* t = d->pass.textures[i];
 		if (t) {
-			int const use = (d->pass.general >> i) & 1 ? USE_GENERAL : USE_TARGET;
+			// Without dynamic rendering, an input attachment that's also drawn into is in the general layout.
+			int const local = d->dynamicRendering ? USE_LOCAL_READ : USE_GENERAL;
+			int const use = (d->pass.general >> i) & 1 ? USE_GENERAL : (d->pass.local >> i) & 1 ? local : USE_TARGET;
 			all[count++] = (struct VkUse) { t, gvkLayoutFor(t, use) };
 		}
 	}
@@ -336,6 +342,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			}
 		}
 		key.samples = (uint8_t) d->pass.layout.samples;
+		key.fetch = d->pass.local & 1u;
 		VkRenderPass const pass = gvkRenderPass(d, &key);
 		VkFramebuffer const framebuffer = pass ? gvkFramebuffer(d, pass, views, d->pass.width, d->pass.height) : VK_NULL_HANDLE;
 		if (!framebuffer) {
@@ -842,7 +849,8 @@ static VkDescriptorSet allocate(struct VkDev* d, VkDescriptorSetLayout layout) {
 			VkDescriptorPoolSize const sizes[] = { { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, SETS_PER_POOL * 4 },
 				                                   { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, SETS_PER_POOL * 4 },
 				                                   { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, SETS_PER_POOL * 8 },
-				                                   { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS_PER_POOL * 2 } };
+				                                   { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, SETS_PER_POOL * 2 },
+				                                   { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, SETS_PER_POOL } };
 			VkDescriptorPoolCreateInfo const info = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, NULL, 0, SETS_PER_POOL,
 				                                      (uint32_t) (sizeof sizes / sizeof *sizes), sizes };
 			VkDescriptorPool* more = realloc(t->pools, (size_t) (t->poolCount + 1) * sizeof *more);
@@ -870,7 +878,8 @@ static VkDescriptorSet allocate(struct VkDev* d, VkDescriptorSetLayout layout) {
 static bool bindSet(struct VkDev* d, int point) {
 	static const VkDescriptorType types[] = { [GFX_BIND_UNIFORM] = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, [GFX_BIND_STORAGE] = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 		                                      [GFX_BIND_TEXTURE] = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-		                                      [GFX_BIND_STORAGE_TEXTURE] = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE };
+		                                      [GFX_BIND_STORAGE_TEXTURE] = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+		                                      [GFX_BIND_TARGET] = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT };
 	struct VkProg* p = d->program;
 	VkWriteDescriptorSet writes[GFX_BINDINGS_MAX];
 	VkDescriptorBufferInfo buffers[GFX_BINDINGS_MAX];
@@ -893,6 +902,15 @@ static bool bindSet(struct VkDev* d, int point) {
 			buffers[n] = (VkDescriptorBufferInfo) { b->buffer, offset, size };
 			writes[n].pBufferInfo = &buffers[n];
 			b->used = d->chunk;
+		} else if (type == GFX_BIND_TARGET) {
+			// The pass's color target 0, in the layout it's being drawn in.
+			struct VkTex* t = d->pass.textures[0];
+			if (!t || !(t->usage & GFX_TEXTURE_FETCHED) || t->samples > 1) {
+				gfxFail(&d->base, "%s reads a target that isn't fetched or has samples", p->name);
+				return false;
+			}
+			images[n] = (VkDescriptorImageInfo) { VK_NULL_HANDLE, t->view, t->layout };
+			writes[n].pImageInfo = &images[n];
 		} else {
 			struct VkTex* t = s->type == type && s->texture ? s->texture : d->dummyTexture;
 			images[n] = (VkDescriptorImageInfo) { type == GFX_BIND_TEXTURE ? gvkSampler(d, s->sampler) : VK_NULL_HANDLE, t->view, t->layout };
@@ -928,7 +946,7 @@ static bool ready(struct VkDev* d, int point) {
 	VkCommandBuffer const cb = d->cb;
 	bool const changed = d->bound.program[point] != p;
 	if (changed || d->bound.stateVersion[point] != d->stateVersion || !d->bound.pipeline[point]) {
-		VkPipeline const pipeline = gvkPipeline(d, p, &d->state, point ? NULL : &d->pass.layout);
+		VkPipeline const pipeline = gvkPipeline(d, p, &d->state, point ? NULL : &d->pass.layout, !point && (d->pass.local & 1u));
 		if (!pipeline) {
 			return false;
 		}
@@ -998,12 +1016,16 @@ static void setDynamic(struct VkDev* d) {
 
 // Lists the textures the program reads or writes (a stand-in where nothing is bound) with the layouts it
 // uses them in. For a draw, a texture that's also a target of the pass goes in the general layout, and
-// so does that target.
+// so does that target. A draw that reads the target where it draws marks it in pass.local, which puts
+// it in the local read layout.
 static int bindingUses(struct VkDev* d, struct VkUse* uses, bool draw) {
 	struct VkProg* p = d->program;
 	int n = 0;
 	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
 		enum GfxBindingType const type = p->bindings[i];
+		if (type == GFX_BIND_TARGET && draw) {
+			d->pass.local |= 1u;
+		}
 		if (type != GFX_BIND_TEXTURE && type != GFX_BIND_STORAGE_TEXTURE) {
 			continue;
 		}
@@ -1036,9 +1058,9 @@ static bool drawReady(struct VkDev* d) {
 	struct VkUse uses[GFX_BINDINGS_MAX];
 	int n = 0;
 	if (!d->pass.active || d->bound.program[0] != d->program || d->bound.slotsVersion[0] != d->slotsVersion) {
-		unsigned const general = d->pass.general;
+		unsigned const general = d->pass.general, local = d->pass.local;
 		n = bindingUses(d, uses, true);
-		bool changes = d->pass.general != general;
+		bool changes = d->pass.general != general || d->pass.local != local;
 		for (int i = 0; i < n && !changes; ++i) {
 			changes = !uses[i].t->fixed && uses[i].t->layout != uses[i].layout;
 		}

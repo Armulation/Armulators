@@ -19,6 +19,7 @@
 
 #include "color.frag.h"
 #include "color.vert.h"
+#include "fetch.frag.h"
 #include "fill.comp.h"
 #include "screen.vert.h"
 #include "textured.frag.h"
@@ -165,6 +166,50 @@ static void testClear(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 			CHECK(pixel(px, W, x, y) == 0xff0000ffu, "pixel %d,%d is %08x", x, y, pixel(px, W, x, y));
 		}
 	}
+	gfxDestroyTexture(d, t);
+}
+
+// Framebuffer fetch. Twenty quads in one draw each add (1, 2, 3) to what's under them. They come after a
+// draw that doesn't read the target, so the pass carries on in another layout, and before another such
+// draw. Then the same again in a pass that begins with the quads. The sum only comes out right if each
+// primitive reads what the one before it wrote.
+static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	if (!gfxCaps(d)->framebufferFetch) {
+		return;
+	}
+	GfxProgram* fetch = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(color_vert), .fragment = GFX_CODE(fetch_frag),
+	                                                                   .bindings = { [0] = GFX_BIND_TARGET }, .constantBytes = 4, .name = "fetch" });
+	GfxTexture* t = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | GFX_TEXTURE_FETCHED, 1 });
+	CHECK(fetch && t, "no fetching program or target: %s", gfxError(d));
+	struct GfxState const s = colorState();
+	enum { QUADS = 20 };
+	for (int first = 0; first < 2; ++first) {
+		beginCleared(d, t, 0, 0, 0, 1);
+		depthOf(d, 0.0f);
+		if (!first) {
+			gfxUse(d, p->color, &s);
+			quad(d, -1, -1, 0, 1, 0x004000ffu, false);
+		}
+		gfxUse(d, fetch, &s);
+		GfxRef ref;
+		struct Vertex* v = gfxStream(d, QUADS * 6 * sizeof *v, 4, &ref);
+		static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+		for (int q = 0; q < QUADS * 6; ++q) {
+			v[q] = (struct Vertex) { corners[q % 6][0], corners[q % 6][1], { 1, 2, 3, 0 } };
+		}
+		gfxBindVertices(d, ref);
+		gfxDraw(d, QUADS * 6, 0);
+		// After them, a quad over the bottom right that doesn't read the target.
+		gfxUse(d, p->color, &s);
+		quad(d, 0, 0, 1, 1, 0x0000ffffu, false);
+		gfxEndPass(d);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		uint32_t const left = first ? 0x14283cffu : 0x14683cffu;
+		CHECK(px && pixel(px, W, 16, 8) == left && pixel(px, W, 48, 8) == 0x14283cffu && pixel(px, W, 48, 56) == 0x0000ffffu,
+		      "begun %s: %08x %08x %08x", first ? "fetching" : "not fetching", px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0,
+		      px ? pixel(px, W, 48, 56) : 0);
+	}
+	gfxDestroyProgram(d, fetch);
 	gfxDestroyTexture(d, t);
 }
 
@@ -697,14 +742,15 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 		return;
 	}
 	struct GfxCaps const* caps = gfxCaps(d);
-	printf("[%s] %s: dynamic rendering %d, push descriptors %d, dynamic state %d, dynamic blend %d, rasterization order %d\n", config,
-	       caps->renderer, caps->dynamicRendering, caps->pushDescriptors, caps->dynamicState, caps->dynamicBlend, caps->rasterizationOrder);
+	printf("[%s] %s: dynamic rendering %d, push descriptors %d, dynamic state %d, dynamic blend %d, rasterization order %d, framebuffer fetch %d\n",
+	       config, caps->renderer, caps->dynamicRendering, caps->pushDescriptors, caps->dynamicState, caps->dynamicBlend, caps->rasterizationOrder,
+	       caps->framebufferFetch);
 	struct Programs p;
 	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testClearRect, testCopies, testFrames,
-			testPrepare, testDynamic, testMemory, testTimers, testResolve,
+			testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 			tests[i](d, &p, r);
@@ -781,13 +827,13 @@ static void runGl(const char* name, bool es) {
 	} else {
 		bool contextEs;
 		int const version = gfxGlVersion(d, &contextEs);
-		printf("[%s] %s\n", config, gfxCaps(d)->renderer);
+		printf("[%s] %s: framebuffer fetch %d\n", config, gfxCaps(d)->renderer, gfxCaps(d)->framebufferFetch);
 		struct Programs p;
 		GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory, testTimers, testResolve,
+				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);

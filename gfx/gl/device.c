@@ -127,6 +127,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	d->base.caps.timers = d->timerKind != GGL_TIMERS_NONE;
 	d->base.caps.timersOverlap = d->timerKind == GGL_TIMERS_STAMPS;
+	// Framebuffer fetch, the coherent kind that needs no barrier between draws.
+	d->base.caps.framebufferFetch = gglHas(d, "GL_EXT_shader_framebuffer_fetch");
+	d->base.caps.gl = true;
 	d->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &d->uniformAlign);
 	d->storageAlign = 16;
 	if (d->compute) {

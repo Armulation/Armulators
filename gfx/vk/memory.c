@@ -287,6 +287,15 @@ struct VkTex* gvkTextureMake(struct VkDev* d, const struct GfxTextureInfo* info)
 		usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 		needs |= VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT;
 	}
+	// A target whose draws read it where they draw is also an input attachment, which Adreno still
+	// compresses.
+	if (use & GFX_TEXTURE_FETCHED) {
+		if (!(use & GFX_TEXTURE_TARGET) || depth || samples > 1) {
+			gfxFail(device, "a fetched texture is a color target of one sample");
+			return NULL;
+		}
+		usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+	}
 	if (!formatCan(d, format, needs)) {
 		gfxFail(device, "the GPU's format %d isn't for what the texture is for", (int) format);
 		return NULL;

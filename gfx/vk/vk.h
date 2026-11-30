@@ -140,7 +140,8 @@ struct VkUse {
 	struct VkTex* t;
 	VkImageLayout layout;
 };
-enum { USE_SAMPLED, USE_STORAGE, USE_TARGET, USE_FROM, USE_INTO, USE_PRESENT, USE_GENERAL };
+// USE_LOCAL_READ is for a color target that the pass's draws also read where they draw (GFX_BIND_TARGET).
+enum { USE_SAMPLED, USE_STORAGE, USE_TARGET, USE_FROM, USE_INTO, USE_PRESENT, USE_GENERAL, USE_LOCAL_READ };
 // Room for textures whose layout changes at the next barrier (a pass's targets that can be sampled, once
 // the pass ends).
 enum { PENDING_MAX = 16 };
@@ -156,6 +157,9 @@ struct VkProg {
 	VkDescriptorSetLayout setLayout;
 	VkPipelineLayout layout;
 	int constantBytes, specs;
+	// Set if it reads its pass's color target 0 (GFX_BIND_TARGET). Its pipelines then access that target
+	// in rasterization order.
+	bool fetches;
 	char name[64];
 	struct VkProg *prev, *next;
 };
@@ -207,6 +211,10 @@ struct VkTimer {
 struct PipeKey {
 	uint32_t program;
 	uint8_t colors[GFX_TARGETS_MAX], depth, samples;
+	// Set for a render pass whose draws read its color target 0 (framebuffer fetch). That pass also has
+	// the target as an input attachment, so without dynamic rendering it's a different render pass and
+	// pipelines for one aren't compatible with the other.
+	uint8_t fetchPass;
 	// GfxState's fixed-function fields, with any that other fields turn off set to zero.
 	uint8_t state[22];
 	uint16_t stride;
@@ -236,6 +244,9 @@ struct PassKey {
 	// Attachments used in the general layout instead of the attachment layout (a storage texture, or one
 	// the pass also samples).
 	uint8_t general;
+	// Attachment 0 is also read where it's drawn (framebuffer fetch). It is then an input attachment as
+	// well, in the general layout, and accessed in rasterization order.
+	uint8_t fetch;
 };
 
 struct PassEntry {
@@ -313,6 +324,9 @@ struct VkDev {
 	VkPhysicalDeviceMemoryProperties memory;
 	VkFormat formats[GFX_FORMATS];
 	bool dynamicRendering, pushDescriptors;
+	// VK_KHR_dynamic_rendering_local_read. With it and rasterization order, a draw can read the target it
+	// draws into (framebufferFetch in gfxCaps).
+	bool localRead;
 	// Extended dynamic state 1 (cull, front face, topology within its class, depth and stencil tests,
 	// vertex stride), 2 (depth bias enable) and 3's blend state (enable, equation, write mask).
 	// dynamicCore says whether they're core (1.3) or EXT, which decides the function names.
@@ -351,10 +365,11 @@ struct VkDev {
 	// The current pass. It's open from gfxBeginPass to gfxEndPass. It's begun once its first Vulkan render
 	// pass starts, at the first draw or clear, so whatever that draw samples changes layout before it.
 	// It's active while a Vulkan render pass is running, and not while something outside the pass has
-	// ended it for a moment. general has the targets the pass also samples.
+	// ended it for a moment. general has the targets the pass also samples, and local has the ones its
+	// draws read where they draw (GFX_BIND_TARGET), which are in the local read layout.
 	struct {
 		bool open, begun, active, discards, warned;
-		unsigned general;
+		unsigned general, local;
 		struct GfxPass desc;
 		struct VkTex* textures[ATTACHMENTS];
 		int width, height;
@@ -476,7 +491,8 @@ const void* gvkReadbackWait(GfxDevice* device, GfxReadback* readback);
 // pipeline.c
 bool gvkPipelinesStart(struct VkDev* d);
 void gvkPipelinesFree(struct VkDev* d);
-VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout);
+// fetchPass is set for a pass whose draws read its color target 0.
+VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout, bool fetchPass);
 VkPrimitiveTopology gvkTopology(uint8_t topology);
 VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key);
 VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageView views[ATTACHMENTS], int width, int height);

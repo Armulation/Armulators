@@ -365,6 +365,10 @@ GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* inf
 		gfxFail(device, "a texture GL can't make (format %d, %dx%d)", (int) info->format, info->width, info->height);
 		return NULL;
 	}
+	if ((info->usage & GFX_TEXTURE_FETCHED) && (!(info->usage & GFX_TEXTURE_TARGET) || gfxFormatIsDepth(info->format) || info->samples > 1)) {
+		gfxFail(device, "a fetched texture is a color target of one sample");
+		return NULL;
+	}
 	struct GglTex* t = calloc(1, sizeof *t);
 	if (!t) {
 		gfxFail(device, "out of memory");

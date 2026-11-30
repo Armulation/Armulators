@@ -13,7 +13,9 @@
 // binding in the source, since the versions that have them support it. Between stages, GLSL ES 3.00
 // matches by name what Vulkan matches by location, so each one is named gfx_io plus its location.
 // Clip-space depth runs from -1 to 1 as GL has it, and rows are ordered as on Vulkan, with row 0 the
-// picture's first. gfx's GL backend keeps that order by drawing the window upside down.
+// picture's first. gfx's GL backend keeps that order by drawing the window upside down. A subpassInput
+// (gfx's GFX_BIND_TARGET) reads the color output at its input_attachment_index's location through
+// EXT_shader_framebuffer_fetch, which the source then needs.
 //
 // layout lists what the backend binds, separated by ';': tN, uN, sN and iN (a texture, uniform block,
 // storage buffer or storage image at binding N), p (push constants), and cN followed by u, i, b or f (a
@@ -70,6 +72,11 @@ std::string translate(const uint32_t* words, size_t count, bool es, bool newer, 
 	for (const Resource& r : resources.push_constant_buffers) {
 		glsl.set_name(r.base_type_id, "gfx_push");
 		add("p");
+	}
+	// A subpass input isn't bound to anything: the output is read where the fragment is.
+	for (const Resource& r : resources.subpass_inputs) {
+		uint32_t const index = glsl.get_decoration(r.id, spv::DecorationInputAttachmentIndex);
+		glsl.remap_ext_framebuffer_fetch(index, index, true);
 	}
 	for (const SpecializationConstant& c : glsl.get_specialization_constants()) {
 		SPIRType const& type = glsl.get_type(glsl.get_constant(c.id).constant_type);
