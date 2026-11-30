@@ -53,7 +53,7 @@ void gvkSwapchainFree(struct VkDev* d) {
 	}
 	d->swapchain = VK_NULL_HANDLE;
 	d->swapCount = d->acquireNext = 0;
-	d->swapAcquired = false;
+	d->swapAcquired = d->swapTurned = false;
 }
 
 static uint32_t clampSize(uint32_t value, uint32_t low, uint32_t high) {
@@ -85,7 +85,9 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 	}
 	// Pick an 8-bit UNORM format, BGRA first. The picture is drawn as it is, with no sRGB conversion.
 	VkSurfaceFormatKHR formats[64];
-	uint32_t count = 64;
+	uint32_t count = 0;
+	d->vk.GetPhysicalDeviceSurfaceFormatsKHR(d->gpu, d->surface, &count, NULL);
+	count = count < 64 ? count : 64;
 	d->vk.GetPhysicalDeviceSurfaceFormatsKHR(d->gpu, d->surface, &count, formats);
 	VkSurfaceFormatKHR chosen = { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
 	for (int pass = 0; pass < 2 && chosen.format == VK_FORMAT_UNDEFINED; ++pass) {
@@ -103,7 +105,9 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 	// With vsync, use FIFO, which every Vulkan has. Without it, use mailbox, else immediate, else fall back
 	// to FIFO.
 	VkPresentModeKHR modes[16];
-	uint32_t modeCount = 16;
+	uint32_t modeCount = 0;
+	d->vk.GetPhysicalDeviceSurfacePresentModesKHR(d->gpu, d->surface, &modeCount, NULL);
+	modeCount = modeCount < 16 ? modeCount : 16;
 	d->vk.GetPhysicalDeviceSurfacePresentModesKHR(d->gpu, d->surface, &modeCount, modes);
 	VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
 	for (int want = 0; !vsync && want < 2 && mode == VK_PRESENT_MODE_FIFO_KHR; ++want) {
@@ -120,12 +124,18 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 	                                          : caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
 	                                              ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
 	                                              : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+	// Keep the picture as it's drawn, not rotated to the panel. Where the display is rotated from the
+	// panel's own orientation (on Android, a portrait panel shown in landscape), the compositor rotates
+	// it, as it does for a GL context. Rotating it here instead would mean rotating every draw into the
+	// window.
+	VkSurfaceTransformFlagBitsKHR const transform =
+	    caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR : caps.currentTransform;
 	uint32_t const families[2] = { d->family, d->presentFamily };
 	bool const shared = d->family != d->presentFamily;
 	VkSwapchainCreateInfoKHR const info = {
 		VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, NULL, 0, d->surface, images, chosen.format, chosen.colorSpace, extent, 1,
 		VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
-		shared ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE, shared ? 2u : 0u, families, caps.currentTransform, alpha, mode, VK_TRUE,
+		shared ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE, shared ? 2u : 0u, families, transform, alpha, mode, VK_TRUE,
 		d->swapchain,
 	};
 	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
@@ -137,8 +147,17 @@ bool gfxVkSwapchain(GfxDevice* device, int width, int height, bool vsync) {
 		return false;
 	}
 	d->swapchain = swapchain;
+	d->swapTurned = transform != caps.currentTransform;
+	// Take every image it made, which can be more than were asked for, because one gfx has no room for
+	// could still be the one acquired.
 	VkImage list[SWAP_IMAGES];
-	count = SWAP_IMAGES;
+	count = 0;
+	d->vk.GetSwapchainImagesKHR(d->device, swapchain, &count, NULL);
+	if (count > SWAP_IMAGES) {
+		gvkSwapchainFree(d);
+		gfxFail(device, "a swapchain of %u images, more than %d", count, SWAP_IMAGES);
+		return false;
+	}
 	d->vk.GetSwapchainImagesKHR(d->device, swapchain, &count, list);
 	VkSemaphoreCreateInfo const semaphore = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, NULL, 0 };
 	for (uint32_t i = 0; i < count; ++i) {
@@ -222,5 +241,8 @@ bool gfxVkPresent(GfxDevice* device) {
 	gvkLockQueue(d);
 	VkResult const r = d->vk.QueuePresentKHR(d->presentQueue, &info);
 	gvkUnlockQueue(d);
-	return r == VK_SUCCESS;
+	// On Android, suboptimal also means the display is rotated from the swapchain's transform. Since the
+	// compositor rotates the picture, as asked, that's no reason to make the swapchain again. A new size
+	// comes through the window instead.
+	return r == VK_SUCCESS || (r == VK_SUBOPTIMAL_KHR && d->swapTurned);
 }

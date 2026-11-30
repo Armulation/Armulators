@@ -100,6 +100,15 @@ static bool hasExtension(const VkExtensionProperties* list, uint32_t count, cons
 	return false;
 }
 
+// Gets a GPU's queue families, up to 16, asking for the count first.
+static uint32_t queueFamilies(PFN_vkGetPhysicalDeviceQueueFamilyProperties families, VkPhysicalDevice gpu, VkQueueFamilyProperties f[16]) {
+	uint32_t n = 0;
+	families(gpu, &n, NULL);
+	n = n < 16 ? n : 16;
+	families(gpu, &n, f);
+	return n;
+}
+
 // version is the instance's Vulkan version, or 0 if unknown. Dynamic rendering and dynamic state are core
 // in 1.3, so they need the instance to be 1.3 too.
 static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysicalDevice gpu, VkSurfaceKHR surface,
@@ -117,8 +126,7 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	VkPhysicalDeviceProperties p;
 	properties(gpu, &p);
 	VkQueueFamilyProperties f[16];
-	uint32_t n = 16;
-	families(gpu, &n, f);
+	uint32_t const n = queueFamilies(families, gpu, f);
 	// Use one family for graphics, compute and the surface if there is one, otherwise one for each.
 	c->family = c->presentFamily = UINT32_MAX;
 	for (uint32_t i = 0; i < n; ++i) {
@@ -269,8 +277,12 @@ static VkPhysicalDevice bestGpu(VkInstance instance, PFN_vkGetInstanceProcAddr g
 	PFN_vkGetPhysicalDeviceQueueFamilyProperties families =
 	    (PFN_vkGetPhysicalDeviceQueueFamilyProperties) get(instance, "vkGetPhysicalDeviceQueueFamilyProperties");
 	VkPhysicalDevice gpus[16];
-	uint32_t count = 16;
-	if (!enumerate || !properties || !families || enumerate(instance, &count, gpus) < 0) {
+	uint32_t count = 0;
+	if (!enumerate || !properties || !families || enumerate(instance, &count, NULL) < 0) {
+		return VK_NULL_HANDLE;
+	}
+	count = count < 16 ? count : 16;
+	if (enumerate(instance, &count, gpus) < 0) {
 		return VK_NULL_HANDLE;
 	}
 	static const int ranks[] = { [VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU] = 4, [VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU] = 3,
@@ -281,8 +293,7 @@ static VkPhysicalDevice bestGpu(VkInstance instance, PFN_vkGetInstanceProcAddr g
 		VkPhysicalDeviceProperties p;
 		properties(gpus[i], &p);
 		VkQueueFamilyProperties f[16];
-		uint32_t n = 16;
-		families(gpus[i], &n, f);
+		uint32_t const n = queueFamilies(families, gpus[i], f);
 		int const rank = p.deviceType <= VK_PHYSICAL_DEVICE_TYPE_CPU ? ranks[p.deviceType] : 0;
 		for (uint32_t k = 0; k < n; ++k) {
 			if ((f[k].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (f[k].queueFlags & VK_QUEUE_COMPUTE_BIT) && rank > bestRank) {
@@ -396,10 +407,13 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 		return fail(error, errorSize, "no Vulkan instance");
 	}
 	if (messages && d->vk.CreateDebugUtilsMessengerEXT) {
+		// Include performance warnings, since most of what the layer's best practices checks find
+		// (VK_LAYER_ENABLES) are those.
 		VkDebugUtilsMessengerCreateInfoEXT m = {
 			VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT, NULL, 0,
 			VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
-			VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT, message, d
+			VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+			message, d
 		};
 		d->vk.CreateDebugUtilsMessengerEXT(d->instance, &m, NULL, &d->messenger);
 	}

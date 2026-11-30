@@ -378,6 +378,9 @@ struct VkDev {
 	uint32_t swapCount, swapIndex, acquireNext;
 	VkSemaphore acquired[SWAP_IMAGES + 1], rendered[SWAP_IMAGES];
 	bool swapAcquired;
+	// Set when the display was rotated from the swapchain's transform when the swapchain was made, so the
+	// compositor rotates the picture (on Android, a portrait panel shown in landscape).
+	bool swapTurned;
 	// What the next submission waits for (an acquired image), and what the next turn's last submission
 	// signals.
 	VkSemaphore waitNext;

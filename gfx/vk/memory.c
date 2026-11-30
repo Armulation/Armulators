@@ -366,9 +366,11 @@ VkSampler gvkSampler(struct VkDev* d, struct GfxSampler s) {
 		static const VkSamplerAddressMode modes[3] = { VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_REPEAT,
 			                                           VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT };
 		VkFilter const filter = f ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+		// No limit on the level of detail. gfx's textures have one level, and Mali is slower with a
+		// sampler that clamps it (from the validation layer's Arm best practices).
 		VkSamplerCreateInfo info = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, NULL, 0, filter, filter, VK_SAMPLER_MIPMAP_MODE_NEAREST,
 			                         modes[u], modes[v], VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0.0f, VK_FALSE, 1.0f, VK_FALSE,
-			                         VK_COMPARE_OP_ALWAYS, 0.0f, 0.0f, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_FALSE };
+			                         VK_COMPARE_OP_ALWAYS, 0.0f, VK_LOD_CLAMP_NONE, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, VK_FALSE };
 		d->vk.CreateSampler(d->device, &info, NULL, &d->samplers[f][u][v]);
 	}
 	return d->samplers[f][u][v];
