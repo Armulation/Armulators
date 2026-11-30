@@ -46,6 +46,7 @@ int main(void) {
 		for (unsigned p = 0; p < geometry.max_width * geometry.max_height; p++) {
 			CHECK((pixels[p] & 0xFFFFFF) == 0xFF0000, "new right and bottom edges contain the rendered frame");
 		}
+
 		CHECK(!hwRead(geometry.max_width + 1, geometry.max_height), "reject readback outside allocated framebuffer");
 		hwEnd();
 	}
@@ -53,6 +54,11 @@ int main(void) {
 	geometry.max_width = 0;
 	CHECK(!hwResize(&geometry) && framebuffer == previous, "rejected resize preserves the last working framebuffer");
 	CHECK(resets == 1 && destroys == 0, "resizing preserves core GPU objects without context reset");
+	uint32_t bgra[] = { SDL_SwapLE32(0x12345678), SDL_SwapLE32(0x0000FF00), SDL_SwapLE32(0x000000FF),
+		SDL_SwapLE32(0x00FF0000), SDL_SwapLE32(0x87654321) }, converted[5];
+	gpuPixelsToXrgb(converted, bgra, 5, true);
+	CHECK(converted[0] == 0xFF345678 && converted[1] == 0xFF00FF00 && converted[2] == 0xFF0000FF &&
+		converted[3] == 0xFFFF0000 && converted[4] == 0xFF654321, "BGRA vector and tail preserve channels and force opaque alpha");
 	hwStop();
 	CHECK(destroys == 1, "destroy the core context once");
 	SDL_DestroyRenderer(app.renderer); SDL_DestroyWindow(app.window); SDL_Quit();

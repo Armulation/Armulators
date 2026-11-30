@@ -11,6 +11,7 @@
 #include "libretro_vulkan.h"
 #include <stdlib.h>
 #include <string.h>
+#include "pixels.h"
 
 #define INSTANCE_FUNCTIONS(X) \
 	X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
@@ -253,11 +254,15 @@ static bool sizeBuffer(size_t size) {
 	VkPhysicalDeviceMemoryProperties memory;
 	v.GetPhysicalDeviceMemoryProperties(v.interface.gpu, &memory);
 	uint32_t type = UINT32_MAX;
+	int best = -1;
 	for (uint32_t i = 0; i < memory.memoryTypeCount; i++) {
 		VkMemoryPropertyFlags flags = memory.memoryTypes[i].propertyFlags;
 		if ((requirements.memoryTypeBits & (1u << i)) && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
-			type = i;
-			if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) break;
+			// Downloads are read by the CPU. Coherent but uncached memory can make
+			// even a native-resolution frame take tens of milliseconds to convert.
+			int score = ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? 2 : 0) |
+				((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) ? 1 : 0);
+			if (score > best) { type = i; best = score; }
 		}
 	}
 	if (type == UINT32_MAX) return false;
@@ -267,6 +272,9 @@ static bool sizeBuffer(size_t size) {
 					v.BindBufferMemory(device, v.buffer, v.memory, 0) != VK_SUCCESS ||
 					v.MapMemory(device, v.memory, 0, VK_WHOLE_SIZE, 0, &v.mapped) != VK_SUCCESS) return false;
 	v.capacity = size;
+	SDL_Log("%s: Vulkan readback memory: %s, %s", APP_NAME,
+		(memory.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) ? "CPU cached" : "uncached",
+		v.coherent ? "coherent" : "invalidated before reading");
 	return true;
 }
 
@@ -316,10 +324,7 @@ const void* hwVulkanRead(unsigned width, unsigned height) {
 		VkMappedMemoryRange range = { .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = v.memory, .size = VK_WHOLE_SIZE };
 		if (v.InvalidateMappedMemoryRanges(device, 1, &range) != VK_SUCCESS) return NULL;
 	}
-	const uint8_t* in = v.mapped;
-	for (size_t i = 0, count = (size_t) width * height; i < count; i++, in += 4) {
-		v.pixels[i] = 0xFF000000u | (uint32_t) in[bgra ? 2 : 0] << 16 | (uint32_t) in[1] << 8 | in[bgra ? 0 : 2];
-	}
+	gpuPixelsToXrgb(v.pixels, v.mapped, (size_t) width * height, bgra);
 	return v.pixels;
 }
 #else

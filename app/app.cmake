@@ -2,7 +2,8 @@
 # achievements and the rest. An emulator builds its own with
 #
 #   armulators_app(target DESCRIPTOR app.cmake SOURCES core and hooks .c files
-#                  INCLUDES the core's folders LIBS the core's libraries [ARCHIVE target])
+#                  INCLUDES the core's folders LIBS the core's libraries [ARCHIVE target]
+#                  [VULKAN_INCLUDE_DIR the folder containing vulkan/vulkan.h])
 #
 # The descriptor names the app (the program is APP_ID) and its systems; app-info.h.in has what each
 # value is for. The hooks (app-hooks.h) define appHooks. ARCHIVE is a target with libretro-common's

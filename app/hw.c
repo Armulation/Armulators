@@ -11,6 +11,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "pixels.h"
 
 // The few GL names used here, the same in GL and GLES.
 typedef unsigned GLuint;
@@ -292,14 +293,9 @@ const void* hwRead(unsigned width, unsigned height) {
 	gl.ReadPixels(0, 0, (GLsizei) width, (GLsizei) height, GL_RGBA, GL_UNSIGNED_BYTE, readBack);
 	gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 	for (unsigned y = 0; y < height; ++y) {
-		const uint8_t* in = readBack + (size_t) (hw.bottom_left_origin ? height - 1 - y : y) * width * 4;
-		uint8_t* out = picture + (size_t) y * width * 4;
-		for (unsigned x = 0; x < width; ++x, in += 4, out += 4) {
-			out[0] = in[2];
-			out[1] = in[1];
-			out[2] = in[0];
-			out[3] = 0xFF;
-		}
+		const uint32_t* in = (const uint32_t*) readBack + (size_t) (hw.bottom_left_origin ? height - 1 - y : y) * width;
+		uint32_t* out = (uint32_t*) picture + (size_t) y * width;
+		gpuPixelsToXrgb(out, in, width, false);
 	}
 	return picture;
 }
