@@ -45,13 +45,21 @@ static bool renderable(struct GglDev* d, enum GfxFormat format) {
 
 // ---- Turns and streams
 
-// Sends the turn's streams to GL, up to what the CPU has written, before the commands that read them.
+// Sends the turn's streams to GL, up to what the CPU has written, before the commands that read them. A
+// block's first send in a turn gives it new storage, so what the turn appends after that goes where GL
+// has written nothing. Drivers that track a buffer's written range (Mesa's freedreno, panfrost, v3d) can
+// then write it without waiting. Otherwise each append overlaps what earlier turns wrote while the
+// turn's draws read the block, and freedreno ends its batch each time. The turn's fence has already
+// shown that the GPU is done with the block.
 void gglSync(struct GglDev* d) {
 	struct GglTurn* t = &d->turns[d->turn];
 	for (int i = 0; i <= t->current && i < t->blockCount; ++i) {
 		struct GglBuf* b = t->blocks[i];
 		if (b->used > b->sent) {
 			d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+			if (!b->sent) {
+				d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) b->size, NULL, GL_STREAM_DRAW);
+			}
 			d->gl.BufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr) b->sent, (GLsizeiptr) (b->used - b->sent), b->bytes + b->sent);
 			b->sent = b->used;
 		}

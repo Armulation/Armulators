@@ -517,6 +517,15 @@ void gglViewport(GfxDevice* device, float x, float y, float width, float height)
 
 void gglScissor(GfxDevice* device, int x, int y, int width, int height) {
 	struct GglDev* d = GGL(device);
+	// Match Vulkan: keep what's left of it past 0, and nothing if none is left. GL takes no negative size,
+	// and would keep its old scissor and draw there.
+	if (x < 0) {
+		width += x, x = 0;
+	}
+	if (y < 0) {
+		height += y, y = 0;
+	}
+	width = width > 0 ? width : 0, height = height > 0 ? height : 0;
 	d->scissor[0] = x, d->scissor[1] = y, d->scissor[2] = width, d->scissor[3] = height;
 	d->gl.Scissor(x, y, width, height);
 }
