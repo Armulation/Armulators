@@ -85,6 +85,8 @@ enum {
 	GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02, GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
 	GL_MAJOR_VERSION = 0x821B, GL_MINOR_VERSION = 0x821C, GL_MAX_TEXTURE_SIZE = 0x0D33, GL_MAX_SAMPLES = 0x8D57,
 	GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS = 0x90DA,
+	GL_TIME_ELAPSED = 0x88BF, GL_TIMESTAMP = 0x8E28, GL_QUERY_COUNTER_BITS = 0x8864, GL_QUERY_RESULT = 0x8866,
+	GL_QUERY_RESULT_AVAILABLE = 0x8867, GL_GPU_DISJOINT = 0x8FBB,
 	GL_READ_WRITE = 0x88BA,
 	GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242, GL_DEBUG_TYPE_ERROR = 0x824C, GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B,
 };
@@ -186,7 +188,8 @@ enum {
 	X(void, DeleteSync, (GLsync sync))
 // The functions a context may lack: storage and compute (GLES 3.1, GL 4.3), texture storage (GL 4.2) and
 // framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
-// mapping (GL 4.4, EXT_buffer_storage), KHR_debug and program binaries (GL 4.1, also in GLES 3.0).
+// mapping (GL 4.4, EXT_buffer_storage), KHR_debug, program binaries (GL 4.1, also in GLES 3.0) and timer
+// queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT).
 #define GGL_OPTIONAL(X)                                                                                                        \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
@@ -198,7 +201,15 @@ enum {
 	X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* user))                                                   \
 	X(void, ProgramParameteri, (GLuint program, GLenum name, GLint value))                                                     \
 	X(void, GetProgramBinary, (GLuint program, GLsizei size, GLsizei* length, GLenum* format, void* binary))                  \
-	X(void, ProgramBinary, (GLuint program, GLenum format, const void* binary, GLsizei length))
+	X(void, ProgramBinary, (GLuint program, GLenum format, const void* binary, GLsizei length))                                \
+	X(void, GenQueries, (GLsizei n, GLuint* queries))                                                                          \
+	X(void, DeleteQueries, (GLsizei n, const GLuint* queries))                                                                 \
+	X(void, BeginQuery, (GLenum target, GLuint query))                                                                         \
+	X(void, EndQuery, (GLenum target))                                                                                         \
+	X(void, GetQueryiv, (GLenum target, GLenum name, GLint* value))                                                            \
+	X(void, GetQueryObjectuiv, (GLuint query, GLenum name, GLuint* value))                                                     \
+	X(void, GetQueryObjectui64v, (GLuint query, GLenum name, GLuint64* value))                                                 \
+	X(void, QueryCounter, (GLuint query, GLenum target))
 
 struct GglFunctions {
 #define GGL_POINTER(ret, name, params) ret(*name) params;
@@ -265,6 +276,15 @@ struct GglTex {
 	// A framebuffer with only this texture attached, for copies, clears and readbacks.
 	GLuint framebuffer;
 	struct GglTex *prev, *next;
+};
+
+// A timer's times, in a ring of GFX_TIMES starting at first. Each one takes two timestamp queries, or
+// one time-elapsed query when there are no timestamps.
+struct GglTimer {
+	GLuint queries[2 * GFX_TIMES];
+	int first, count;
+	bool running;
+	struct GglTimer *prev, *next;
 };
 
 // A program linked for one set of specialization constants.
@@ -336,6 +356,10 @@ struct GglDev {
 	struct GglTex* textures;
 	struct GglProg* programs;
 	struct GglReadback* readbacks;
+	struct GglTimer* timers;
+	// Timer queries: none, time elapsed only (with the timer running one), or timestamps.
+	enum { GGL_TIMERS_NONE, GGL_TIMERS_ELAPSED, GGL_TIMERS_STAMPS } timerKind;
+	struct GglTimer* elapsedRunning;
 	struct GglFramebuffer framebuffers[GGL_FRAMEBUFFERS];
 	unsigned framebufferUse;
 	GLuint samplers[2][3][3];
@@ -419,6 +443,12 @@ void gglDestroyReadback(GfxDevice* device, GfxReadback* readback);
 void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* texture, int x, int y, int width, int height);
 void gglReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t size);
 const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback);
+GfxTimer* gglCreateTimer(GfxDevice* device);
+void gglTimerFree(struct GglDev* d, struct GglTimer* t);
+void gglDestroyTimer(GfxDevice* device, GfxTimer* timer);
+void gglTimerStart(GfxDevice* device, GfxTimer* timer);
+void gglTimerStop(GfxDevice* device, GfxTimer* timer);
+bool gglTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds);
 void gglFlush(GfxDevice* device);
 void gglFinish(GfxDevice* device);
 // commands.c

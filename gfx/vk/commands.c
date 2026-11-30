@@ -52,6 +52,9 @@ static void collect(struct VkDev* d, struct Turn* t) {
 		case GARBAGE_PROGRAM:
 			gvkProgramFree(d, g->object);
 			break;
+		case GARBAGE_QUERIES:
+			d->vk.DestroyQueryPool(d->device, (VkQueryPool) g->handle, NULL);
+			break;
 		}
 	}
 	t->garbageCount = 0;
@@ -350,6 +353,111 @@ void gvkFinish(GfxDevice* device) {
 			d->vk.WaitForFences(d->device, 1, &d->turns[i].fence, VK_TRUE, UINT64_MAX);
 		}
 	}
+}
+
+// ---- Timers
+
+GfxTimer* gvkCreateTimer(GfxDevice* device) {
+	struct VkDev* d = DEV(device);
+	if (!d->base.caps.timers) {
+		return NULL;
+	}
+	struct VkTimer* t = calloc(1, sizeof *t);
+	VkQueryPoolCreateInfo const info = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, NULL, 0, VK_QUERY_TYPE_TIMESTAMP, 2 * GFX_TIMES, 0 };
+	if (!t || d->vk.CreateQueryPool(d->device, &info, NULL, &t->pool) != VK_SUCCESS) {
+		free(t);
+		gfxFail(device, "no timer");
+		return NULL;
+	}
+	GVK_LINK(d->timers, t);
+	return (GfxTimer*) t;
+}
+
+void gvkTimerFree(struct VkDev* d, struct VkTimer* t) {
+	GVK_UNLINK(d->timers, t);
+	d->vk.DestroyQueryPool(d->device, t->pool, NULL);
+	free(t);
+}
+
+void gvkDestroyTimer(GfxDevice* device, GfxTimer* timer) {
+	struct VkDev* d = DEV(device);
+	struct VkTimer* t = (struct VkTimer*) timer;
+	if (t) {
+		// Turns still in flight may use its timestamps.
+		GVK_UNLINK(d->timers, t);
+		gvkGarbage(d, GARBAGE_QUERIES, NULL, (uint64_t) t->pool);
+		free(t);
+	}
+}
+
+// Both timestamps are written once everything before them is done (bottom of pipe), so one time ends
+// where the next begins. A time's two queries are reset in the early command buffer, which runs before
+// the chunk's.
+void gvkTimerStart(GfxDevice* device, GfxTimer* timer) {
+	struct VkDev* d = DEV(device);
+	struct VkTimer* t = (struct VkTimer*) timer;
+	if (!t || t->running) {
+		return;
+	}
+	if (t->count == GFX_TIMES) {
+		// Reuse the oldest time's queries. They're reset ahead of the chunk, so that can't happen if this
+		// chunk writes them.
+		if (t->chunk[t->first] == d->chunk) {
+			return;
+		}
+		t->first = (t->first + 1) % GFX_TIMES;
+		--t->count;
+	}
+	uint32_t const i = (uint32_t) ((t->first + t->count) % GFX_TIMES);
+	d->vk.CmdResetQueryPool(early(d), t->pool, 2 * i, 2);
+	d->vk.CmdWriteTimestamp(gvkMain(d), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, t->pool, 2 * i);
+	t->running = true;
+}
+
+void gvkTimerStop(GfxDevice* device, GfxTimer* timer) {
+	struct VkDev* d = DEV(device);
+	struct VkTimer* t = (struct VkTimer*) timer;
+	if (!t || !t->running) {
+		return;
+	}
+	int const i = (t->first + t->count) % GFX_TIMES;
+	d->vk.CmdWriteTimestamp(gvkMain(d), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, t->pool, 2 * (uint32_t) i + 1);
+	t->serial[i] = d->serial, t->chunk[i] = d->chunk;
+	++t->count;
+	t->running = false;
+}
+
+// Checks whether a turn's work is done, without waiting. The turn being recorded never is, and one
+// whose slot a later turn has taken always is.
+static bool turnDone(struct VkDev* d, uint64_t serial) {
+	if (serial >= d->serial) {
+		return false;
+	}
+	for (int i = 0; i < TURNS; ++i) {
+		struct Turn* t = &d->turns[i];
+		if (t->serial == serial) {
+			return !t->submitted || d->vk.GetFenceStatus(d->device, t->fence) == VK_SUCCESS;
+		}
+	}
+	return true;
+}
+
+bool gvkTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds) {
+	struct VkDev* d = DEV(device);
+	struct VkTimer* t = (struct VkTimer*) timer;
+	if (!t || !t->count || !turnDone(d, t->serial[t->first])) {
+		return false;
+	}
+	uint64_t stamps[2];
+	uint32_t const i = (uint32_t) t->first;
+	VkResult const r = d->vk.GetQueryPoolResults(d->device, t->pool, 2 * i, 2, sizeof stamps, stamps, sizeof *stamps, VK_QUERY_RESULT_64_BIT);
+	t->first = (t->first + 1) % GFX_TIMES;
+	--t->count;
+	if (r != VK_SUCCESS) {
+		return false;
+	}
+	*nanoseconds = (uint64_t) ((double) ((stamps[1] - stamps[0]) & d->timestampMask) * (double) d->properties.limits.timestampPeriod);
+	return true;
 }
 
 // ---- Transfers

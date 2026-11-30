@@ -27,6 +27,7 @@ typedef struct GfxBuffer GfxBuffer;
 typedef struct GfxTexture GfxTexture;
 typedef struct GfxProgram GfxProgram;
 typedef struct GfxReadback GfxReadback;
+typedef struct GfxTimer GfxTimer;
 
 enum {
 	// Color targets in a pass.
@@ -73,6 +74,8 @@ struct GfxCaps {
 	// means one pipeline covers every cull, depth and stencil state (and depth bias) a program draws with,
 	// and dynamicBlend means it covers every blend state too.
 	bool dynamicRendering, pushDescriptors, rasterizationOrder, dynamicState, dynamicBlend;
+	// Whether there are GPU timers (gfxCreateTimer), and whether two can run at once.
+	bool timers, timersOverlap;
 };
 
 // GPU memory in bytes, for a renderer to choose its resolution and cache sizes by. used is what the
@@ -337,6 +340,29 @@ void gfxReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t 
 // Waits until the GPU has done the last read into the readback and returns what it read. Flushes first if
 // that read hasn't been flushed yet. Returns NULL if it failed.
 const void* gfxReadbackWait(GfxDevice* device, GfxReadback* readback);
+
+// ---- GPU time, for profiling
+
+enum {
+	// How many untaken times a timer keeps.
+	GFX_TIMES = 8,
+};
+
+// A stopwatch on the GPU's clock, where caps.timers says there is one (NULL without). A time runs from
+// when the GPU has finished everything before gfxTimerStart to when it has finished everything before
+// gfxTimerStop, so it includes any time the GPU spends waiting for commands from the CPU. It's taken a
+// turn or two later, without waiting for the GPU. A tiler draws a pass only when the pass ends, so time
+// whole passes, not draws inside one. Where caps.timersOverlap is false (GLES whose timer queries have no
+// timestamps), a timer started while another is running times nothing.
+GfxTimer* gfxCreateTimer(GfxDevice* device);
+void gfxDestroyTimer(GfxDevice* device, GfxTimer* timer);
+// Starting a running timer, or stopping one that isn't running, does nothing.
+void gfxTimerStart(GfxDevice* device, GfxTimer* timer);
+void gfxTimerStop(GfxDevice* device, GfxTimer* timer);
+// Takes the oldest time the GPU has finished from the timer, in nanoseconds. Returns false while there's
+// none. A timer keeps up to GFX_TIMES untaken times and drops the oldest to make room for more. On GL a
+// time can also be lost to a disjoint event, when the GPU's clock changes.
+bool gfxTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds);
 
 // Sends the commands so far to the GPU. Streams start over.
 void gfxFlush(GfxDevice* device);

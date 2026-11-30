@@ -77,7 +77,8 @@ enum {
 	X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdBindVertexBuffers) X(CmdBindIndexBuffer) X(CmdDraw) X(CmdDrawIndexed)    \
 	X(CmdDispatch) X(CmdSetViewport) X(CmdSetScissor) X(CmdSetBlendConstants) X(CmdSetStencilReference) X(CmdSetDepthBias)     \
 	X(CmdClearAttachments) X(CmdPipelineBarrier) X(CmdCopyBuffer) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer)             \
-	X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CreateSemaphore) X(DestroySemaphore)
+	X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) X(CmdClearDepthStencilImage) X(CreateSemaphore) X(DestroySemaphore)  \
+	X(GetFenceStatus) X(CreateQueryPool) X(DestroyQueryPool) X(CmdResetQueryPool) X(CmdWriteTimestamp) X(GetQueryPoolResults)
 #define GFX_VK_DEVICE_OPTIONAL(X)                                                                                            \
 	X(CmdPushDescriptorSetKHR) X(CmdBeginRendering) X(CmdEndRendering) X(CmdSetStencilCompareMask) X(CmdSetStencilWriteMask)  \
 	X(CreateSwapchainKHR) X(DestroySwapchainKHR) X(GetSwapchainImagesKHR) X(AcquireNextImageKHR) X(QueuePresentKHR)
@@ -177,6 +178,17 @@ struct VkRead {
 	uint64_t serial;
 };
 
+// A timer's times, two timestamps each, in a ring of GFX_TIMES starting at first. serial and chunk hold
+// the turn and chunk each time was stopped in. While the timer runs, the slot after them is the one
+// being timed.
+struct VkTimer {
+	VkQueryPool pool;
+	int first, count;
+	bool running;
+	uint64_t serial[GFX_TIMES], chunk[GFX_TIMES];
+	struct VkTimer *prev, *next;
+};
+
 // ---- Pipelines
 
 // Everything a pipeline is made from. Padding is zeroed so keys can be compared as bytes.
@@ -225,7 +237,7 @@ struct FramebufferEntry {
 
 // ---- Turns
 
-enum { GARBAGE_BUFFER, GARBAGE_TEXTURE, GARBAGE_FRAMEBUFFER, GARBAGE_PIPELINE, GARBAGE_PROGRAM };
+enum { GARBAGE_BUFFER, GARBAGE_TEXTURE, GARBAGE_FRAMEBUFFER, GARBAGE_PIPELINE, GARBAGE_PROGRAM, GARBAGE_QUERIES };
 
 struct Garbage {
 	int kind;
@@ -393,6 +405,9 @@ struct VkDev {
 	struct VkBuf* buffers;
 	struct VkTex* textures;
 	struct VkProg* programList;
+	struct VkTimer* timers;
+	// Mask of the valid bits in a timestamp.
+	uint64_t timestampMask;
 };
 
 #define DEV(device) ((struct VkDev*) (device))
@@ -488,5 +503,11 @@ void gvkBindIndices(GfxDevice* device, GfxRef ref, bool wide);
 void gvkDraw(GfxDevice* device, int vertices, int first);
 void gvkDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset);
 void gvkDispatch(GfxDevice* device, int x, int y, int z);
+GfxTimer* gvkCreateTimer(GfxDevice* device);
+void gvkTimerFree(struct VkDev* d, struct VkTimer* t);
+void gvkDestroyTimer(GfxDevice* device, GfxTimer* timer);
+void gvkTimerStart(GfxDevice* device, GfxTimer* timer);
+void gvkTimerStop(GfxDevice* device, GfxTimer* timer);
+bool gvkTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds);
 void gvkFlush(GfxDevice* device);
 void gvkFinish(GfxDevice* device);

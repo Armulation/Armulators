@@ -459,6 +459,72 @@ static void testFrames(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyTexture(d, t);
 }
 
+// GPU timers. Each frame gets a time, taken in order once its turn is done. A timer that times nothing
+// (stopped right after it starts) runs next to one around draws. Nothing can be taken before any frame is
+// done.
+static void testTimers(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	(void) r;
+	if (!gfxCaps(d)->timers) {
+		printf("[%s] no GPU timers\n", config);
+		CHECK(!gfxCreateTimer(d), "a timer without caps.timers");
+		return;
+	}
+	GfxTimer* frame = gfxCreateTimer(d);
+	GfxTimer* empty = gfxCreateTimer(d);
+	CHECK(frame && empty, "no timers: %s", gfxError(d));
+	uint64_t ns = 0;
+	CHECK(!gfxTimerTake(d, frame, &ns), "a time before any");
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	struct GfxState const s = colorState();
+	bool const overlap = gfxCaps(d)->timersOverlap;
+	int taken = 0, emptyTaken = 0;
+	uint64_t total = 0;
+	for (int f = 0; f < 12; ++f) {
+		gfxTimerStart(d, frame);
+		// Inside the frame's timer, where timers can overlap.
+		if (overlap && f & 1) {
+			gfxTimerStart(d, empty);
+			gfxTimerStop(d, empty);
+		}
+		beginCleared(d, t, 0, 0, 0, 1);
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.0f);
+		for (int i = 0; i < 64; ++i) {
+			quad(d, -1, -1, 1, 1, 0x10203040u + (uint32_t) i, i & 1);
+		}
+		gfxEndPass(d);
+		gfxTimerStop(d, frame);
+		if (!overlap) {
+			gfxTimerStart(d, empty);
+			gfxTimerStop(d, empty);
+		}
+		gfxFlush(d);
+		while (gfxTimerTake(d, frame, &ns)) {
+			total += ns, ++taken;
+		}
+		while (gfxTimerTake(d, empty, &ns)) {
+			++emptyTaken;
+		}
+	}
+	gfxFinish(d);
+	while (gfxTimerTake(d, frame, &ns)) {
+		total += ns, ++taken;
+	}
+	while (gfxTimerTake(d, empty, &ns)) {
+		++emptyTaken;
+	}
+	// GLES can lose times to a disjoint event. The others mustn't lose any.
+	CHECK(taken > 0 && taken <= 12 && (taken == 12 || !overlap || strstr(gfxCaps(d)->renderer, "OpenGL ES")), "%d frame times", taken);
+	CHECK(emptyTaken > 0, "no empty times");
+	CHECK(total > 0, "frames took no GPU time");
+	printf("[%s] GPU time: %.3f ms a frame over %d frames\n", config, (double) total / taken / 1e6, taken);
+	gfxTimerStop(d, empty);
+	gfxDestroyTimer(d, frame);
+	gfxDestroyTimer(d, empty);
+	gfxDestroyTimer(d, NULL);
+	gfxDestroyTexture(d, t);
+}
+
 // Makes pipelines ahead of time on the worker thread, then draws with them.
 static void testPrepare(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	struct GfxLayout const layout = { { GFX_FORMAT_RGBA8 }, GFX_FORMAT_NONE, 1 };
@@ -603,7 +669,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testClearRect, testCopies, testFrames,
-			testPrepare, testDynamic, testMemory,
+			testPrepare, testDynamic, testMemory, testTimers,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 			tests[i](d, &p, r);
@@ -686,7 +752,7 @@ static void runGl(const char* name, bool es) {
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory,
+				testCopies, testFrames, testMemory, testTimers,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);

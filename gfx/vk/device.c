@@ -672,6 +672,12 @@ bool gvkCommon(struct VkDev* d, char* error, size_t errorSize) {
 	caps->pushDescriptors = d->pushDescriptors;
 	caps->dynamicState = d->dynamicState;
 	caps->dynamicBlend = d->dynamicBlend;
+	// Timers need a queue whose timestamps have valid bits and a GPU that reports the timestamp period.
+	VkQueueFamilyProperties families[16];
+	uint32_t const familyCount = queueFamilies(d->vk.GetPhysicalDeviceQueueFamilyProperties, d->gpu, families);
+	uint32_t const bits = d->family < familyCount ? families[d->family].timestampValidBits : 0;
+	d->timestampMask = bits >= 64 ? UINT64_MAX : ((uint64_t) 1 << bits) - 1;
+	caps->timers = caps->timersOverlap = bits && d->properties.limits.timestampPeriod > 0;
 
 	cacheLoad(d);
 	if (!gvkTurnsStart(d) || !gvkPipelinesStart(d)) {
@@ -713,6 +719,9 @@ static void destroy(GfxDevice* device) {
 		}
 		while (d->programList) {
 			gvkProgramFree(d, d->programList);
+		}
+		while (d->timers) {
+			gvkTimerFree(d, d->timers);
 		}
 		cacheSave(d);
 		if (d->cache) {
@@ -846,6 +855,11 @@ static const struct GfxBackend backend = {
 	.ReadTexture = gvkReadTexture,
 	.ReadBuffer = gvkReadBuffer,
 	.ReadbackWait = gvkReadbackWait,
+	.CreateTimer = gvkCreateTimer,
+	.DestroyTimer = gvkDestroyTimer,
+	.TimerStart = gvkTimerStart,
+	.TimerStop = gvkTimerStop,
+	.TimerTake = gvkTimerTake,
 	.Flush = gvkFlush,
 	.Finish = gvkFinish,
 };

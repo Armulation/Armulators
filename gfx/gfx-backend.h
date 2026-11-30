@@ -59,6 +59,11 @@
 	  (d, readback, texture, x, y, width, height))                                                                            \
 	V(ReadBuffer, (GfxDevice * d, GfxReadback * readback, GfxRef ref, size_t size), (d, readback, ref, size))               \
 	R(const void*, ReadbackWait, (GfxDevice * d, GfxReadback * readback), (d, readback))                                     \
+	R(GfxTimer*, CreateTimer, (GfxDevice * d), (d))                                                                          \
+	V(DestroyTimer, (GfxDevice * d, GfxTimer * timer), (d, timer))                                                           \
+	V(TimerStart, (GfxDevice * d, GfxTimer * timer), (d, timer))                                                             \
+	V(TimerStop, (GfxDevice * d, GfxTimer * timer), (d, timer))                                                              \
+	R(bool, TimerTake, (GfxDevice * d, GfxTimer * timer, uint64_t * nanoseconds), (d, timer, nanoseconds))                  \
 	V(Flush, (GfxDevice * d), (d))                                                                                          \
 	V(Finish, (GfxDevice * d), (d))
 

@@ -751,3 +751,112 @@ const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback) {
 	r->ready = true;
 	return r->data;
 }
+
+// ---- Timers
+
+GfxTimer* gglCreateTimer(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	if (d->timerKind == GGL_TIMERS_NONE) {
+		return NULL;
+	}
+	struct GglTimer* t = calloc(1, sizeof *t);
+	if (!t) {
+		gfxFail(device, "out of memory");
+		return NULL;
+	}
+	d->gl.GenQueries(2 * GFX_TIMES, t->queries);
+	GGL_LINK(d->timers, t);
+	return (GfxTimer*) t;
+}
+
+void gglTimerFree(struct GglDev* d, struct GglTimer* t) {
+	if (d->elapsedRunning == t) {
+		d->gl.EndQuery(GL_TIME_ELAPSED);
+		d->elapsedRunning = NULL;
+	}
+	d->gl.DeleteQueries(2 * GFX_TIMES, t->queries);
+	GGL_UNLINK(d->timers, t);
+	free(t);
+}
+
+void gglDestroyTimer(GfxDevice* device, GfxTimer* timer) {
+	if (timer) {
+		gglTimerFree(GGL(device), (struct GglTimer*) timer);
+	}
+}
+
+// A timestamp is written once everything before it is done, like Vulkan's at the bottom of the pipe. A
+// time-elapsed query covers the same span, but only one can run at a time.
+void gglTimerStart(GfxDevice* device, GfxTimer* timer) {
+	struct GglDev* d = GGL(device);
+	struct GglTimer* t = (struct GglTimer*) timer;
+	if (!t || t->running || (d->timerKind == GGL_TIMERS_ELAPSED && d->elapsedRunning)) {
+		return;
+	}
+	if (t->count == GFX_TIMES) {
+		t->first = (t->first + 1) % GFX_TIMES;
+		--t->count;
+	}
+	int const i = (t->first + t->count) % GFX_TIMES;
+	if (d->timerKind == GGL_TIMERS_STAMPS) {
+		d->gl.QueryCounter(t->queries[2 * i], GL_TIMESTAMP);
+	} else {
+		d->gl.BeginQuery(GL_TIME_ELAPSED, t->queries[i]);
+		d->elapsedRunning = t;
+	}
+	t->running = true;
+}
+
+void gglTimerStop(GfxDevice* device, GfxTimer* timer) {
+	struct GglDev* d = GGL(device);
+	struct GglTimer* t = (struct GglTimer*) timer;
+	if (!t || !t->running) {
+		return;
+	}
+	int const i = (t->first + t->count) % GFX_TIMES;
+	if (d->timerKind == GGL_TIMERS_STAMPS) {
+		d->gl.QueryCounter(t->queries[2 * i + 1], GL_TIMESTAMP);
+	} else {
+		d->gl.EndQuery(GL_TIME_ELAPSED);
+		d->elapsedRunning = NULL;
+	}
+	++t->count;
+	t->running = false;
+}
+
+bool gglTimerTake(GfxDevice* device, GfxTimer* timer, uint64_t* nanoseconds) {
+	struct GglDev* d = GGL(device);
+	struct GglTimer* t = (struct GglTimer*) timer;
+	if (!t) {
+		return false;
+	}
+	// On GLES, GL_GPU_DISJOINT says the GPU's clock changed since it was last checked, so times that finished
+	// since then can't be trusted. Checking it clears it, so drop them for every timer.
+	if (d->es) {
+		GLint disjoint = 0;
+		d->gl.GetIntegerv(GL_GPU_DISJOINT, &disjoint);
+		for (struct GglTimer* each = disjoint ? d->timers : NULL; each; each = each->next) {
+			each->first = (each->first + each->count) % GFX_TIMES;
+			each->count = 0;
+		}
+	}
+	if (!t->count) {
+		return false;
+	}
+	bool const stamps = d->timerKind == GGL_TIMERS_STAMPS;
+	GLuint const last = stamps ? t->queries[2 * t->first + 1] : t->queries[t->first];
+	GLuint available = 0;
+	d->gl.GetQueryObjectuiv(last, GL_QUERY_RESULT_AVAILABLE, &available);
+	if (!available) {
+		return false;
+	}
+	GLuint64 end = 0, start = 0;
+	d->gl.GetQueryObjectui64v(last, GL_QUERY_RESULT, &end);
+	if (stamps) {
+		d->gl.GetQueryObjectui64v(t->queries[2 * t->first], GL_QUERY_RESULT, &start);
+	}
+	t->first = (t->first + 1) % GFX_TIMES;
+	--t->count;
+	*nanoseconds = end - start;
+	return true;
+}

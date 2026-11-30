@@ -102,6 +102,31 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 		d->gl.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
 	}
 	d->binaries = formats > 0 && d->cacheDirectory[0];
+	// Timer queries: timestamps from GL 3.3 or ARB_timer_query, or on GLES from EXT_disjoint_timer_query,
+	// whose timestamps may have no bits, leaving time elapsed alone. Mesa gives a GLES context the GL names
+	// too, which don't work there, so the EXT ones are loaded.
+	if (d->es && gglHas(d, "GL_EXT_disjoint_timer_query")) {
+		d->gl.BeginQuery = (void (*)(GLenum, GLuint)) options->getProcAddress("glBeginQueryEXT");
+		d->gl.EndQuery = (void (*)(GLenum)) options->getProcAddress("glEndQueryEXT");
+		d->gl.GenQueries = (void (*)(GLsizei, GLuint*)) options->getProcAddress("glGenQueriesEXT");
+		d->gl.DeleteQueries = (void (*)(GLsizei, const GLuint*)) options->getProcAddress("glDeleteQueriesEXT");
+		d->gl.GetQueryiv = (void (*)(GLenum, GLenum, GLint*)) options->getProcAddress("glGetQueryivEXT");
+		d->gl.GetQueryObjectuiv = (void (*)(GLuint, GLenum, GLuint*)) options->getProcAddress("glGetQueryObjectuivEXT");
+		d->gl.GetQueryObjectui64v = (void (*)(GLuint, GLenum, GLuint64*)) options->getProcAddress("glGetQueryObjectui64vEXT");
+		d->gl.QueryCounter = (void (*)(GLuint, GLenum)) options->getProcAddress("glQueryCounterEXT");
+	} else if (d->es || (d->version < 33 && !gglHas(d, "GL_ARB_timer_query"))) {
+		d->gl.QueryCounter = NULL, d->gl.GetQueryObjectui64v = NULL;
+	}
+	if (d->gl.GenQueries && d->gl.DeleteQueries && d->gl.BeginQuery && d->gl.EndQuery && d->gl.GetQueryiv && d->gl.GetQueryObjectuiv &&
+	    d->gl.GetQueryObjectui64v) {
+		GLint bits = 0;
+		if (d->gl.QueryCounter) {
+			d->gl.GetQueryiv(GL_TIMESTAMP, GL_QUERY_COUNTER_BITS, &bits);
+		}
+		d->timerKind = bits > 0 ? GGL_TIMERS_STAMPS : GGL_TIMERS_ELAPSED;
+	}
+	d->base.caps.timers = d->timerKind != GGL_TIMERS_NONE;
+	d->base.caps.timersOverlap = d->timerKind == GGL_TIMERS_STAMPS;
 	d->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &d->uniformAlign);
 	d->storageAlign = 16;
 	if (d->compute) {
@@ -166,6 +191,9 @@ static void destroy(GfxDevice* device) {
 	}
 	while (d->buffers) {
 		gglBufferFree(d, d->buffers);
+	}
+	while (d->timers) {
+		gglTimerFree(d, d->timers);
 	}
 	while (d->readbacks) {
 		gglReadbackFree(d, d->readbacks);
