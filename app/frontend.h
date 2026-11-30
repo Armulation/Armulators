@@ -305,6 +305,7 @@ void resetGame(void);
 bool hwPreferred(unsigned* type);
 bool hwAsk(struct retro_hw_render_callback* callback);
 bool hwStart(const struct retro_game_geometry* geometry);
+bool hwResize(const struct retro_game_geometry* geometry);
 void hwStop(void);
 void hwBegin(void);
 void hwEnd(void);

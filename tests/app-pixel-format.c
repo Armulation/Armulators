@@ -11,6 +11,12 @@ static const uint32_t hardwarePixels[] = { 0xFFFF0000, 0xFF00FF00 };
 const void* hwRead(unsigned width, unsigned height) { return hardwarePixels; }
 void hwBegin(void) {}
 void hwEnd(void) {}
+static bool resizeAllowed = true;
+static unsigned resizedWidth, resizedHeight;
+bool hwResize(const struct retro_game_geometry* geometry) {
+	resizedWidth = geometry->max_width; resizedHeight = geometry->max_height;
+	return resizeAllowed;
+}
 bool recording(void) { return false; }
 void recordVideo(const void* data, unsigned width, unsigned height, size_t pitch) {}
 
@@ -33,6 +39,13 @@ int main(void) {
 	CHECK(surface, "create test surface");
 	app.renderer = SDL_CreateSoftwareRenderer(surface);
 	CHECK(app.renderer, "create SDL software renderer");
+	struct retro_system_av_info av = { { 32, 16, 64, 32, 2.0f }, { 50, 48000 } };
+	CHECK(takeAvInfo(&av), "accept runtime AV information");
+	CHECK(resizedWidth == 64 && resizedHeight == 32 && app.geometry.max_width == 64, "runtime AV information resizes the hardware framebuffer");
+	CHECK(app.frameRate == 50 && app.soundRate == 48000, "runtime timing is updated");
+	resizeAllowed = false;
+	av.geometry.max_width = 128;
+	CHECK(!takeAvInfo(&av) && app.geometry.max_width == 64, "failed resize keeps the previous geometry");
 	setSoftwareFormat(RETRO_PIXEL_FORMAT_RGB565);
 	videoRefresh(RETRO_HW_FRAME_BUFFER_VALID, 2, 1, 0);
 	checkTexture(SDL_PIXELFORMAT_ARGB8888);

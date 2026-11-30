@@ -94,6 +94,13 @@ static void takeTiming(const struct retro_system_timing* timing) {
 	}
 	bytesPerFrame = (unsigned) (audioRate / app.frameRate) * 4;
 }
+
+static bool takeAvInfo(const struct retro_system_av_info* info) {
+	if (!info || !hwResize(&info->geometry)) return false;
+	app.geometry = info->geometry;
+	takeTiming(&info->timing);
+	return true;
+}
 // A frame's sound, gathered as the core gives it, then sent on at the frame's end.
 static int16_t frameSound[2 * 4096];
 static size_t frameSoundCount;
@@ -485,6 +492,8 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_SET_GEOMETRY:
 		app.geometry = *(const struct retro_game_geometry*) data;
 		return true;
+	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+		return takeAvInfo(data);
 	case RETRO_ENVIRONMENT_SET_MESSAGE:
 		osd("%s", ((const struct retro_message*) data)->msg);
 		return true;

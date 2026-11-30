@@ -33,6 +33,8 @@ enum {
 	GL_DEPTH_ATTACHMENT = 0x8D00,
 	GL_DEPTH_STENCIL_ATTACHMENT = 0x821A,
 	GL_FRAMEBUFFER_COMPLETE = 0x8CD5,
+	GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_TEXTURE_BINDING_2D = 0x8069,
+	GL_RENDERBUFFER_BINDING = 0x8CA7, GL_MAX_TEXTURE_SIZE = 0x0D33,
 };
 
 static struct {
@@ -53,6 +55,7 @@ static struct {
 	void (*TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
 	void (*PixelStorei)(GLenum, GLint);
 	void (*ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+	void (*GetIntegerv)(GLenum, GLint*);
 } gl;
 
 // What the core asked for, its context, how deeply it's current, and its framebuffer.
@@ -63,6 +66,7 @@ static int depth;
 static GLuint framebuffer, color, depthBuffer;
 static uint8_t *readBack, *picture;
 static size_t pictureSize;
+static unsigned framebufferWidth, framebufferHeight;
 
 // GLES on Android and where the renderer is SDL's GLES one, desktop GL where it's SDL's GL one; none
 // with the software renderer.
@@ -128,6 +132,59 @@ static void dropFramebuffer(void) {
 		}
 	}
 	framebuffer = color = depthBuffer = 0;
+	framebufferWidth = framebufferHeight = 0;
+}
+
+// Allocate before replacing the old attachments: a rejected size keeps the last
+// working framebuffer. The core's GL context and objects survive a scale change.
+static bool sizeFramebuffer(unsigned width, unsigned height) {
+	GLint maxSize, wasFramebuffer, wasTexture, wasRenderbuffer;
+	gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+	if (!width || !height || width > (unsigned) maxSize || height > (unsigned) maxSize) return false;
+	gl.GetIntegerv(GL_FRAMEBUFFER_BINDING, &wasFramebuffer);
+	gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &wasTexture);
+	gl.GetIntegerv(GL_RENDERBUFFER_BINDING, &wasRenderbuffer);
+	GLuint nextFramebuffer = 0, nextColor = 0, nextDepth = 0;
+	gl.GenTextures(1, &nextColor);
+	gl.BindTexture(GL_TEXTURE_2D, nextColor);
+	gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei) width, (GLsizei) height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	gl.GenFramebuffers(1, &nextFramebuffer);
+	gl.BindFramebuffer(GL_FRAMEBUFFER, nextFramebuffer);
+	gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, nextColor, 0);
+	if (hw.depth) {
+		gl.GenRenderbuffers(1, &nextDepth);
+		gl.BindRenderbuffer(GL_RENDERBUFFER, nextDepth);
+		gl.RenderbufferStorage(GL_RENDERBUFFER, hw.stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT16, (GLsizei) width, (GLsizei) height);
+		gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, hw.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, nextDepth);
+	}
+	bool ok = gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if (ok) {
+		if (framebuffer && wasFramebuffer == (GLint) framebuffer) wasFramebuffer = (GLint) nextFramebuffer;
+		if (color && wasTexture == (GLint) color) wasTexture = (GLint) nextColor;
+		if (depthBuffer && wasRenderbuffer == (GLint) depthBuffer) wasRenderbuffer = (GLint) nextDepth;
+		dropFramebuffer();
+		framebuffer = nextFramebuffer; color = nextColor; depthBuffer = nextDepth;
+		framebufferWidth = width; framebufferHeight = height;
+	} else {
+		gl.DeleteFramebuffers(1, &nextFramebuffer);
+		gl.DeleteTextures(1, &nextColor);
+		if (nextDepth) gl.DeleteRenderbuffers(1, &nextDepth);
+	}
+	gl.BindFramebuffer(GL_FRAMEBUFFER, (GLuint) wasFramebuffer);
+	gl.BindTexture(GL_TEXTURE_2D, (GLuint) wasTexture);
+	gl.BindRenderbuffer(GL_RENDERBUFFER, (GLuint) wasRenderbuffer);
+	return ok;
+}
+
+bool hwResize(const struct retro_game_geometry* geometry) {
+	if (!context) return true;
+	if (geometry->max_width == framebufferWidth && geometry->max_height == framebufferHeight) return true;
+	hwBegin();
+	bool ok = sizeFramebuffer(geometry->max_width, geometry->max_height);
+	hwEnd();
+	if (!ok) osd("Can't resize the framebuffer the core draws in");
+	return ok;
 }
 
 void hwStop(void) {
@@ -187,32 +244,13 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 	static const char* const names[] = { "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer", "glFramebufferTexture2D",
 		"glFramebufferRenderbuffer", "glCheckFramebufferStatus", "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer",
 		"glRenderbufferStorage", "glGenTextures", "glDeleteTextures", "glBindTexture", "glTexParameteri", "glTexImage2D",
-		"glPixelStorei", "glReadPixels" };
+		"glPixelStorei", "glReadPixels", "glGetIntegerv" };
 	bool found = true;
 	for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i) {
 		functions[i] = SDL_GL_GetProcAddress(names[i]);
 		found &= functions[i] != NULL;
 	}
-	int const w = (int) geometry->max_width, h = (int) geometry->max_height;
-	if (found) {
-		gl.GenTextures(1, &color);
-		gl.BindTexture(GL_TEXTURE_2D, color);
-		gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-		gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-		gl.BindTexture(GL_TEXTURE_2D, 0);
-		gl.GenFramebuffers(1, &framebuffer);
-		gl.BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-		gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
-		if (hw.depth) {
-			gl.GenRenderbuffers(1, &depthBuffer);
-			gl.BindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
-			gl.RenderbufferStorage(GL_RENDERBUFFER, hw.stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT16, w, h);
-			gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, hw.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER,
-			                           depthBuffer);
-		}
-		found = gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-		gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
-	}
+	if (found) found = sizeFramebuffer(geometry->max_width, geometry->max_height);
 	if (!found) {
 		osd("Can't make the framebuffer the core draws in");
 		hwStop();
@@ -232,6 +270,7 @@ bool hwRunning(void) {
 // The frame the core drew, as XRGB8888 rows from the top (pitch width * 4), with the core's context
 // current.
 const void* hwRead(unsigned width, unsigned height) {
+	if (!context || !width || !height || width > framebufferWidth || height > framebufferHeight) return NULL;
 	size_t const size = (size_t) width * height * 4;
 	if (size > pictureSize) {
 		free(readBack);
