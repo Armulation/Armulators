@@ -771,6 +771,7 @@ static bool ready(struct GglDev* d, bool compute) {
 			}
 			d->gl.ActiveTexture(GL_TEXTURE0 + (GLenum) b);
 			d->gl.BindTexture(GL_TEXTURE_2D, t->name);
+			t->sampled = d->flushes + 1;
 			{
 				// An integer texture is never filtered, because GL won't sample one that is.
 				struct GfxSampler const s = d->slots[b].sampler;

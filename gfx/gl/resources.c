@@ -182,6 +182,7 @@ void gglFlush(GfxDevice* device) {
 	gglSync(d);
 	turnNext(d);
 	d->gl.Flush();
+	++d->flushes;
 }
 
 void gglFinish(GfxDevice* device) {
@@ -453,6 +454,7 @@ void* gfxGlFence(GfxDevice* device) {
 	struct GglDev* d = GGL(device);
 	GLsync const fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 	d->gl.Flush();
+	++d->flushes;
 	return fence;
 }
 
@@ -494,6 +496,13 @@ void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 	struct GglFormat const f = gglFormat(t->format);
 	size_t const bytes = (size_t) gfxFormatBytes(t->format), row = (size_t) width * bytes;
 	pitch = pitch ? pitch : row;
+	// Flush first if unflushed draws sample this texture. freedreno keeps the draws before and after
+	// the upload in one batch, so the later draws would read the old contents (gfx-test's
+	// testUploadInPass catches it). The Vulkan backend ends the pass here for the same reason.
+	if (t->sampled == d->flushes + 1) {
+		d->gl.Flush();
+		++d->flushes;
+	}
 	d->gl.BindTexture(GL_TEXTURE_2D, t->name);
 	if (t->format == GFX_FORMAT_BGRA8 && !t->swizzled) {
 		// Swap red and blue a row at a time. This is a target's texture, which is drawn into as RGBA.

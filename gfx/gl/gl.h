@@ -275,6 +275,9 @@ struct GglTex {
 	bool wrapped, swizzled;
 	// A framebuffer with only this texture attached, for copies, clears and readbacks.
 	GLuint framebuffer;
+	// Set to the device's flushes + 1 when a draw samples it, so it equals that if a draw sampled it since
+	// the last flush.
+	unsigned sampled;
 	struct GglTex *prev, *next;
 };
 
@@ -367,6 +370,8 @@ struct GglDev {
 
 	struct GglTurn turns[GGL_TURNS];
 	int turn;
+	// The number of glFlush calls made, to tell what has happened since the last one (GglTex's sampled).
+	unsigned flushes;
 
 	// The open pass: its framebuffer, size and targets.
 	bool passOpen;
