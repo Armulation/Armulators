@@ -273,6 +273,11 @@ struct GfxState {
 	uint8_t colorSrc, colorDst, colorOp, alphaSrc, alphaDst, alphaOp;
 	// Channels not to write, as GFX_NO_ flags.
 	uint8_t noWrite;
+	// For a program that reads its target (GFX_BIND_TARGET): this draw's specialization never reads it,
+	// so its primitives don't have to stay in rasterization order with earlier ones. Where they do, a
+	// tiler that draws straight to memory, as Turnip mostly does, waits on each primitive's overlaps. GL
+	// works this out from the linked shader itself.
+	bool noFetch;
 	bool stencil;
 	uint8_t stencilCompare, stencilFail, stencilPass, stencilDepthFail, stencilRead, stencilWrite;
 	// The stride in bytes from one vertex to the next in the vertex buffer (gfxBindVertices), and the

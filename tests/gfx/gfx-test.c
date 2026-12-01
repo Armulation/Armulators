@@ -176,12 +176,25 @@ static void testClear(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 // draw that doesn't read the target, so the pass carries on in another layout, and before another such
 // draw. Then the same again in a pass that begins with the quads. The sum only comes out right if each
 // primitive reads what the one before it wrote.
+// Draws quads over all of the target, each with the shade 1, 2, 3, which fetch.frag adds to what's under it.
+static void fetchQuads(GfxDevice* d, int quads) {
+	GfxRef ref;
+	struct Vertex* v = gfxStream(d, (size_t) quads * 6 * sizeof *v, 4, &ref);
+	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+	for (int q = 0; q < quads * 6; ++q) {
+		v[q] = (struct Vertex) { corners[q % 6][0], corners[q % 6][1], { 1, 2, 3, 0 } };
+	}
+	gfxBindVertices(d, ref);
+	gfxDraw(d, quads * 6, 0);
+}
+
 static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	if (!gfxCaps(d)->framebufferFetch) {
 		return;
 	}
 	GfxProgram* fetch = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(color_vert), .fragment = GFX_CODE(fetch_frag),
-	                                                                   .bindings = { [0] = GFX_BIND_TARGET }, .constantBytes = 4, .name = "fetch" });
+	                                                                   .bindings = { [0] = GFX_BIND_TARGET }, .constantBytes = 4, .specs = 1,
+	                                                                   .name = "fetch" });
 	GfxTexture* t = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | GFX_TEXTURE_FETCHED, 1 });
 	CHECK(fetch && t, "no fetching program or target: %s", gfxError(d));
 	struct GfxState const s = colorState();
@@ -194,14 +207,7 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 			quad(d, -1, -1, 0, 1, 0x004000ffu, false);
 		}
 		gfxUse(d, fetch, &s);
-		GfxRef ref;
-		struct Vertex* v = gfxStream(d, QUADS * 6 * sizeof *v, 4, &ref);
-		static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
-		for (int q = 0; q < QUADS * 6; ++q) {
-			v[q] = (struct Vertex) { corners[q % 6][0], corners[q % 6][1], { 1, 2, 3, 0 } };
-		}
-		gfxBindVertices(d, ref);
-		gfxDraw(d, QUADS * 6, 0);
+		fetchQuads(d, QUADS);
 		// After them, a quad over the bottom right that doesn't read the target.
 		gfxUse(d, p->color, &s);
 		quad(d, 0, 0, 1, 1, 0x0000ffffu, false);
@@ -211,6 +217,25 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		CHECK(px && pixel(px, W, 16, 8) == left && pixel(px, W, 48, 8) == 0x14283cffu && pixel(px, W, 48, 56) == 0x0000ffffu,
 		      "begun %s: %08x %08x %08x", first ? "fetching" : "not fetching", px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0,
 		      px ? pixel(px, W, 48, 56) : 0);
+	}
+	// Draws the program over the left half with a specialization that doesn't read the target (noFetch, so
+	// no rasterization order for it), between draws that do read it. The later draws must read what it
+	// wrote.
+	{
+		beginCleared(d, t, 0, 0, 0, 1);
+		depthOf(d, 0.0f);
+		struct GfxState over = s;
+		over.specs[0] = 1, over.noFetch = true;
+		gfxUse(d, fetch, &s);
+		fetchQuads(d, QUADS);
+		gfxUse(d, fetch, &over);
+		quad(d, -1, -1, 0, 1, 0x40100080u, false);
+		gfxUse(d, fetch, &s);
+		fetchQuads(d, QUADS);
+		gfxEndPass(d);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		CHECK(px && pixel(px, W, 16, 8) == 0x54383cffu && pixel(px, W, 48, 8) == 0x285078ffu, "a draw not reading the target between draws reading it: %08x %08x",
+		      px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0);
 	}
 	// The pipeline made ahead with gfxPrepare must be the one its draws use. It has to become ready, and on
 	// Vulkan no other pipeline may be made when it draws in a pass that reads its target.
@@ -224,14 +249,7 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	int const before = gfxCaps(d)->gl ? 0 : gfxVkPipelines(d);
 	beginCleared(d, t, 0, 0, 0, 1);
 	gfxUse(d, fetch, &s);
-	GfxRef ref;
-	struct Vertex* v = gfxStream(d, 6 * sizeof *v, 4, &ref);
-	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
-	for (int q = 0; q < 6; ++q) {
-		v[q] = (struct Vertex) { corners[q][0], corners[q][1], { 1, 2, 3, 0 } };
-	}
-	gfxBindVertices(d, ref);
-	gfxDraw(d, 6, 0);
+	fetchQuads(d, 1);
 	gfxEndPass(d);
 	const uint8_t* px = readAll(d, r, t, W, H);
 	CHECK(px && pixel(px, W, 32, 32) == 0x010203ffu, "prepared fetching draw: %08x", px ? pixel(px, W, 32, 32) : 0);

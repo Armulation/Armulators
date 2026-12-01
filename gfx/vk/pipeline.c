@@ -53,6 +53,8 @@ static void keyOf(const struct VkDev* d, const struct VkProg* p, const struct Gf
 	bool const stencil = l->depth == GFX_FORMAT_DEPTH_STENCIL && s->stencil;
 	uint8_t* b = k->state;
 	b[0] = d->dynamicState ? topologyClass(s->topology) : s->topology;
+	// Rasterization order, for a program that reads its target, if this specialization really reads it.
+	b[20] = p->fetches && !s->noFetch;
 	if (!d->dynamicState) {
 		b[1] = s->cull, b[2] = s->clockwise;
 		b[3] = depth, b[4] = depth && s->depthWrite, b[6] = depth ? s->depthCompare : 0;
@@ -176,7 +178,7 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 	}
 	// A program that reads its target sees what earlier primitives drew there, without a barrier.
 	VkPipelineColorBlendStateCreateInfo const blend = { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, NULL,
-		                                                p->fetches ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0,
+		                                                b[20] ? VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT : 0,
 		                                                VK_FALSE, VK_LOGIC_OP_COPY, (uint32_t) colors, blends, { 0, 0, 0, 0 } };
 	VkDynamicState dynamics[24] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
 		                            VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
