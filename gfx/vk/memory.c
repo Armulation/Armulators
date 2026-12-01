@@ -176,23 +176,33 @@ void* gvkStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 	return s->map + at;
 }
 
-// Gets a turn's streams ready for its next use, once its work is done. If it needed more than its first
-// stream, it gets one of the size it used. The first is made smaller again after STREAM_QUIET turns that
-// used less than a quarter of it.
+// Gets a turn's streams ready for its next use, once its work is done. If it needed more than one, the
+// largest is kept (the last one, since each is twice the one before) and the others are freed, so the
+// stream grows to what turns need and stays there. Allocating and freeing memory turn after turn as
+// uploads come and go costs kernel calls and mappings every time. The stream is made smaller again
+// after STREAM_QUIET turns that used less than a quarter of it.
 void gvkStreamsRenew(struct VkDev* d, struct Turn* t) {
 	size_t used = STREAM_MIN;
 	while (used < t->streamTotal) {
 		used *= 2;
 	}
-	bool const quiet = t->streamCount == 1 && t->streams[0]->size > STREAM_MIN && t->streamTotal * 4 < t->streams[0]->size;
-	t->streamQuiet = quiet ? t->streamQuiet + 1 : 0;
-	if (t->streamCount > 1 || t->streamQuiet >= STREAM_QUIET) {
-		for (int i = 0; i < t->streamCount; ++i) {
+	if (t->streamCount > 1) {
+		for (int i = 0; i < t->streamCount - 1; ++i) {
 			gvkBufferFree(d, t->streams[i]);
 			free(t->streams[i]);
 		}
+		t->streams[0] = t->streams[t->streamCount - 1];
+		t->streamCount = 1;
+		t->streamQuiet = 0;
+	} else {
+		bool const quiet = t->streamCount == 1 && t->streams[0]->size > STREAM_MIN && t->streamTotal * 4 < t->streams[0]->size;
+		t->streamQuiet = quiet ? t->streamQuiet + 1 : 0;
+	}
+	if (t->streamQuiet >= STREAM_QUIET) {
+		gvkBufferFree(d, t->streams[0]);
+		free(t->streams[0]);
 		t->streamCount = 0;
-		t->streamWant = t->streamQuiet >= STREAM_QUIET ? used * 2 : used;
+		t->streamWant = used * 2;
 		t->streamQuiet = 0;
 	}
 	t->streamUsed = t->streamTotal = 0;
