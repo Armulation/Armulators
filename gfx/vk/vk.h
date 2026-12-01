@@ -501,6 +501,7 @@ void gvkProgramFree(struct VkDev* d, struct VkProg* p);
 GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info);
 void gvkDestroyProgram(GfxDevice* device, GfxProgram* program);
 void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
+bool gvkPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
 
 // present.c
 void gvkSwapchainFree(struct VkDev* d);

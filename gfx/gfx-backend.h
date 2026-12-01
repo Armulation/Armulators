@@ -37,6 +37,7 @@
 	R(GfxProgram*, CreateProgram, (GfxDevice * d, const struct GfxProgramInfo* info), (d, info))                            \
 	V(DestroyProgram, (GfxDevice * d, GfxProgram * program), (d, program))                                                   \
 	V(Prepare, (GfxDevice * d, GfxProgram * program, const struct GfxState* state, const struct GfxLayout* layout), (d, program, state, layout)) \
+	R(bool, Prepared, (GfxDevice * d, GfxProgram * program, const struct GfxState* state, const struct GfxLayout* layout), (d, program, state, layout)) \
 	V(BeginPass, (GfxDevice * d, const struct GfxPass* pass), (d, pass))                                                     \
 	V(EndPass, (GfxDevice * d), (d))                                                                                        \
 	V(Viewport, (GfxDevice * d, float x, float y, float width, float height), (d, x, y, width, height))                     \

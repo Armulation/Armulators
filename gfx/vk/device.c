@@ -853,6 +853,7 @@ static const struct GfxBackend backend = {
 	.CreateProgram = gvkCreateProgram,
 	.DestroyProgram = gvkDestroyProgram,
 	.Prepare = gvkPrepare,
+	.Prepared = gvkPrepared,
 	.BeginPass = gvkBeginPass,
 	.EndPass = gvkEndPass,
 	.Viewport = gvkViewport,

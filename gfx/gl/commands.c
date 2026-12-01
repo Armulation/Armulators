@@ -94,6 +94,7 @@ void gglProgramFree(struct GglDev* d, struct GglProg* p) {
 		d->program = NULL;
 	}
 	free(p->linked);
+	free(p->index);
 	GGL_UNLINK(d->programs, p);
 	free(p);
 }
@@ -143,8 +144,10 @@ static size_t definesOf(struct GglProg* p, const uint32_t* specs, char* defines,
 
 // Compiles one of the program's shaders for the context. The source is the #version line every stage
 // of the program shares (GLSL ES only links stages of one version, so each gets the newest), then the
-// defines, then the shader's body.
-static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArmulatorsGlsl* g, const char* version, const char* defines) {
+// defines, then the shader's body. It's checked right away, or when check is false (compiling in the
+// background) any error is left for the link to report.
+static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArmulatorsGlsl* g, const char* version, const char* defines,
+                      bool check) {
 	const char* source = sourceOf(d, g);
 	const char* body = strchr(source, '\n');
 	body = body ? body + 1 : source;
@@ -152,8 +155,10 @@ static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const st
 	GLuint const shader = d->gl.CreateShader(kind);
 	d->gl.ShaderSource(shader, 3, parts, NULL);
 	d->gl.CompileShader(shader);
-	GLint ok = 0;
-	d->gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+	GLint ok = 1;
+	if (check) {
+		d->gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+	}
 	if (!ok) {
 		char log[1024] = "";
 		d->gl.GetShaderInfoLog(shader, sizeof log, NULL, log);
@@ -224,14 +229,115 @@ static void cacheSave(struct GglDev* d, GLuint program, uint64_t key) {
 	free(binary);
 }
 
-// Returns the program linked for these specialization constants, linking it the first time or loading it
-// from the cache, with its bindings set.
-static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
-	for (int i = 0; i < p->linkedCount; ++i) {
-		if (!memcmp(p->linked[i].specs, specs, (size_t) p->specs * sizeof *specs)) {
-			return p->linked[i].name;
+// Finds the program's linked program for these specialization constants, if it's been started.
+static uint32_t specsHash(const struct GglProg* p, const uint32_t* specs) {
+	uint32_t h = 2166136261u;
+	for (int i = 0; i < p->specs; ++i) {
+		h = (h ^ specs[i]) * 16777619u;
+		h ^= h >> 15;
+	}
+	return h;
+}
+
+static struct GglLinked* entry(struct GglProg* p, const uint32_t* specs) {
+	size_t const bytes = (size_t) p->specs * sizeof *specs;
+	if (p->last < p->linkedCount && !memcmp(p->linked[p->last].specs, specs, bytes)) {
+		return &p->linked[p->last];
+	}
+	if (!p->indexSize) {
+		return NULL;
+	}
+	for (uint32_t i = specsHash(p, specs) & (uint32_t) (p->indexSize - 1);; i = (i + 1) & (uint32_t) (p->indexSize - 1)) {
+		int const at = p->index[i] - 1;
+		if (at < 0) {
+			return NULL;
+		}
+		if (!memcmp(p->linked[at].specs, specs, bytes)) {
+			p->last = at;
+			return &p->linked[at];
 		}
 	}
+}
+
+// Adds the newest linked program to the index, doubling the index first if it would be half full. Returns
+// false if there's no memory for that, and then entry only finds what was already in it.
+static bool indexAdd(struct GglProg* p) {
+	if (2 * p->linkedCount > p->indexSize) {
+		int const size = p->indexSize ? 2 * p->indexSize : 16;
+		int* index = calloc((size_t) size, sizeof *index);
+		if (!index) {
+			return false;
+		}
+		free(p->index);
+		p->index = index, p->indexSize = size;
+		for (int i = 0; i < p->linkedCount - 1; ++i) {
+			uint32_t at = specsHash(p, p->linked[i].specs) & (uint32_t) (size - 1);
+			while (p->index[at]) {
+				at = (at + 1) & (uint32_t) (size - 1);
+			}
+			p->index[at] = i + 1;
+		}
+	}
+	uint32_t at = specsHash(p, p->linked[p->linkedCount - 1].specs) & (uint32_t) (p->indexSize - 1);
+	while (p->index[at]) {
+		at = (at + 1) & (uint32_t) (p->indexSize - 1);
+	}
+	p->index[at] = p->linkedCount;
+	return true;
+}
+
+// Sets the bindings of its samplers and uniform blocks, making the program current.
+static void bindings(struct GglDev* d, struct GglProg* p, GLuint program) {
+	d->gl.UseProgram(program);
+	d->usedProgram = program;
+	for (int b = 0; b < GFX_BINDINGS_MAX; ++b) {
+		char name[16];
+		if (p->bindings[b] == GFX_BIND_TEXTURE) {
+			snprintf(name, sizeof name, "gfx_t%d", b);
+			GLint const location = d->gl.GetUniformLocation(program, name);
+			if (location >= 0) {
+				d->gl.Uniform1i(location, b);
+			}
+		} else if (p->bindings[b] == GFX_BIND_UNIFORM) {
+			snprintf(name, sizeof name, "gfx_u%d", b);
+			GLuint const block = d->gl.GetUniformBlockIndex(program, name);
+			if (block != GL_INVALID_INDEX) {
+				d->gl.UniformBlockBinding(program, block, (GLuint) b);
+			}
+		}
+	}
+	if (p->push) {
+		GLuint const block = d->gl.GetUniformBlockIndex(program, "gfx_push");
+		if (block != GL_INVALID_INDEX) {
+			d->gl.UniformBlockBinding(program, block, GGL_PUSH_BINDING);
+		}
+	}
+}
+
+// Makes a linked program usable, waiting for it if it's being linked in the background. It's saved to
+// the cache and its bindings are set. If it failed, it's deleted and name is set to 0.
+static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
+	l->pending = false;
+	GLint ok = 0;
+	d->gl.GetProgramiv(l->name, GL_LINK_STATUS, &ok);
+	if (!ok) {
+		char log[1024] = "";
+		d->gl.GetProgramInfoLog(l->name, sizeof log, NULL, log);
+		gfxFail(&d->base, "%s didn't link: %s", p->name, log);
+		d->gl.DeleteProgram(l->name);
+		l->name = 0;
+		return;
+	}
+	if (d->binaries) {
+		cacheSave(d, l->name, l->key);
+	}
+	bindings(d, p, l->name);
+}
+
+// Starts the program for these specialization constants. It comes from the cache if it's there, or else
+// it's compiled and linked, in the background (if background is set and the driver can) or right away.
+// Returns NULL if it can't be.
+static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32_t* specs, bool background) {
 	static const GLenum kinds[2][2] = { { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER }, { GL_COMPUTE_SHADER, 0 } };
 	GLuint shaders[2] = { 0, 0 };
 	int const count = p->compute ? 1 : 2;
@@ -258,18 +364,25 @@ static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs)
 	for (int i = 0; i < count; ++i) {
 		key = hash(key, sourceOf(d, p->glsl[i]));
 	}
+	struct GglLinked* more = realloc(p->linked, (size_t) (p->linkedCount + 1) * sizeof *more);
+	if (!more) {
+		gfxFail(&d->base, "out of memory");
+		return NULL;
+	}
+	p->linked = more;
 	GLuint const program = d->gl.CreateProgram();
 	bool const loaded = d->binaries && cacheLoad(d, program, key);
+	bool const later = !loaded && background && d->parallel;
 	if (loaded) {
 		++d->programsLoaded;
 	} else {
 		for (int i = 0; i < count; ++i) {
-			if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, defines))) {
+			if (!(shaders[i] = compile(d, p, kinds[p->compute][i], p->glsl[i], version, defines, !later))) {
 				for (int j = 0; j < i; ++j) {
 					d->gl.DeleteShader(shaders[j]);
 				}
 				d->gl.DeleteProgram(program);
-				return 0;
+				return NULL;
 			}
 		}
 		for (int i = 0; i < count; ++i) {
@@ -282,61 +395,71 @@ static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs)
 		for (int i = 0; i < count; ++i) {
 			d->gl.DeleteShader(shaders[i]);
 		}
-		GLint ok = 0;
-		d->gl.GetProgramiv(program, GL_LINK_STATUS, &ok);
-		if (!ok) {
-			char log[1024] = "";
-			d->gl.GetProgramInfoLog(program, sizeof log, NULL, log);
-			gfxFail(&d->base, "%s didn't link: %s", p->name, log);
-			d->gl.DeleteProgram(program);
-			return 0;
-		}
-		if (d->binaries) {
-			cacheSave(d, program, key);
-		}
 	}
-	struct GglLinked* more = realloc(p->linked, (size_t) (p->linkedCount + 1) * sizeof *more);
-	if (!more) {
-		d->gl.DeleteProgram(program);
-		gfxFail(&d->base, "out of memory");
-		return 0;
-	}
-	p->linked = more;
 	struct GglLinked* l = &p->linked[p->linkedCount++];
 	memset(l, 0, sizeof *l);
 	memcpy(l->specs, specs, (size_t) p->specs * sizeof *specs);
-	l->name = program;
-	d->gl.UseProgram(program);
-	d->usedProgram = program;
-	for (int b = 0; b < GFX_BINDINGS_MAX; ++b) {
-		char name[16];
-		if (p->bindings[b] == GFX_BIND_TEXTURE) {
-			snprintf(name, sizeof name, "gfx_t%d", b);
-			GLint const location = d->gl.GetUniformLocation(program, name);
-			if (location >= 0) {
-				d->gl.Uniform1i(location, b);
-			}
-		} else if (p->bindings[b] == GFX_BIND_UNIFORM) {
-			snprintf(name, sizeof name, "gfx_u%d", b);
-			GLuint const block = d->gl.GetUniformBlockIndex(program, name);
-			if (block != GL_INVALID_INDEX) {
-				d->gl.UniformBlockBinding(program, block, (GLuint) b);
-			}
-		}
+	l->name = program, l->key = key, l->pending = !loaded;
+	if (!indexAdd(p)) {
+		gfxFail(&d->base, "out of memory");
 	}
-	if (p->push) {
-		GLuint const block = d->gl.GetUniformBlockIndex(program, "gfx_push");
-		if (block != GL_INVALID_INDEX) {
-			d->gl.UniformBlockBinding(program, block, GGL_PUSH_BINDING);
-		}
+	p->last = p->linkedCount - 1;
+	if (loaded) {
+		bindings(d, p, program);
+	} else if (!later) {
+		finish(d, p, l);
 	}
-	return program;
+	return l;
+}
+
+// Returns the program linked for these specialization constants, linking it the first time or loading it
+// from the cache, with its bindings set. Waits for it if it's being linked in the background.
+static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
+	struct GglLinked* l = entry(p, specs);
+	if (!l) {
+		l = start(d, p, specs, false);
+	}
+	if (l && l->pending) {
+		finish(d, p, l);
+	}
+	return l ? l->name : 0;
 }
 
 void gglPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout) {
 	(void) layout;
 	static const struct GfxState none;
-	linked(GGL(device), (struct GglProg*) program, (state ? state : &none)->specs);
+	struct GglDev* d = GGL(device);
+	struct GglProg* p = (struct GglProg*) program;
+	uint32_t const* specs = (state ? state : &none)->specs;
+	// Only a renderer that makes programs ahead of time asks for the driver's threads for them.
+	if (d->parallel && !d->parallelAsked) {
+		d->gl.MaxShaderCompilerThreadsKHR(0xFFFFFFFFu);
+		d->parallelAsked = true;
+	}
+	if (!entry(p, specs)) {
+		start(d, p, specs, true);
+	}
+}
+
+// A program linked in the background becomes usable here, once the driver says it's done.
+bool gglPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout) {
+	(void) layout;
+	static const struct GfxState none;
+	struct GglDev* d = GGL(device);
+	struct GglProg* p = (struct GglProg*) program;
+	struct GglLinked* l = entry(p, (state ? state : &none)->specs);
+	if (!l) {
+		return false;
+	}
+	if (l->pending) {
+		GLint done = 0;
+		d->gl.GetProgramiv(l->name, GL_COMPLETION_STATUS_KHR, &done);
+		if (!done) {
+			return false;
+		}
+		finish(d, p, l);
+	}
+	return l->name != 0;
 }
 
 // ---- Passes

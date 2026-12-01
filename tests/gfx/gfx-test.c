@@ -9,6 +9,8 @@
 // runs and of a libretro frontend's device, made with gfx's negotiation, that the picture is handed to.
 // Any message from gfx also fails the test.
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "gfx-gl.h"
 #include "gfx-vulkan.h"
 
@@ -29,6 +31,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 enum { W = 64, H = 64 };
@@ -618,6 +621,18 @@ static void testPrepare(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	struct GfxState fill = { 0 };
 	fill.specs[0] = 9;
 	gfxPrepare(d, p->fill, &fill, NULL);
+	// Each one is ready once the device says it's made, and asking doesn't wait. One that was never asked
+	// for isn't ready.
+	struct GfxState never = { 0 };
+	never.specs[0] = 77;
+	CHECK(!gfxPrepared(d, p->fill, &never, NULL), "a pipeline never asked for is ready");
+	for (int i = 0; i < 3; ++i) {
+		bool ready = false;
+		for (int wait = 0; wait < 1000 && !(ready = gfxPrepared(d, p->color, &states[i], &layout)); ++wait) {
+			nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
+		}
+		CHECK(ready, "prepared %d isn't ready after ten seconds", i);
+	}
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
 	for (int i = 0; i < 3; ++i) {
 		beginCleared(d, t, 0, 0, 1, 1);

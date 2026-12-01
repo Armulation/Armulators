@@ -81,6 +81,7 @@ enum {
 	GL_COLOR = 0x1800, GL_DEPTH = 0x1801, GL_STENCIL = 0x1802,
 	GL_DEPTH_BUFFER_BIT = 0x0100, GL_STENCIL_BUFFER_BIT = 0x0400, GL_COLOR_BUFFER_BIT = 0x4000,
 	GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPUTE_SHADER = 0x91B9, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82,
+	GL_COMPLETION_STATUS_KHR = 0x91B1,
 	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117, GL_SYNC_FLUSH_COMMANDS_BIT = 0x0001, GL_WAIT_FAILED = 0x911D,
 	GL_VENDOR = 0x1F00, GL_RENDERER = 0x1F01, GL_VERSION = 0x1F02, GL_EXTENSIONS = 0x1F03, GL_NUM_EXTENSIONS = 0x821D,
 	GL_MAJOR_VERSION = 0x821B, GL_MINOR_VERSION = 0x821C, GL_MAX_TEXTURE_SIZE = 0x0D33, GL_MAX_SAMPLES = 0x8D57,
@@ -188,9 +189,11 @@ enum {
 	X(void, DeleteSync, (GLsync sync))
 // The functions a context may lack: storage and compute (GLES 3.1, GL 4.3), texture storage (GL 4.2) and
 // framebuffer invalidation (GL 4.3), both also in GLES 3.0, base vertex (GLES 3.2, GL 3.2), persistent
-// mapping (GL 4.4, EXT_buffer_storage), KHR_debug, program binaries (GL 4.1, also in GLES 3.0) and timer
-// queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT).
+// mapping (GL 4.4, EXT_buffer_storage), KHR_debug, program binaries (GL 4.1, also in GLES 3.0), timer
+// queries (GL 3.3, or EXT_disjoint_timer_query on GLES with names ending in EXT) and
+// KHR_parallel_shader_compile.
 #define GGL_OPTIONAL(X)                                                                                                        \
+	X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                                       \
 	X(void, DispatchCompute, (GLuint x, GLuint y, GLuint z))                                                                   \
 	X(void, MemoryBarrier, (GLbitfield barriers))                                                                              \
 	X(void, BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format)) \
@@ -290,10 +293,14 @@ struct GglTimer {
 	struct GglTimer *prev, *next;
 };
 
-// A program linked for one set of specialization constants.
+// A program linked for one set of specialization constants. name is 0 if it didn't link. pending means
+// it's being linked in the background (gfxPrepare) and isn't known to be done yet. In that case key names
+// its cache file, so its binary can be saved once it is.
 struct GglLinked {
 	uint32_t specs[GFX_SPECS_MAX];
 	GLuint name;
+	bool pending;
+	uint64_t key;
 };
 
 struct GglProg {
@@ -309,6 +316,12 @@ struct GglProg {
 	char name[64];
 	struct GglLinked* linked;
 	int linkedCount;
+	// A hash table of the linked programs, keyed by their constants. It holds index + 1, uses open
+	// addressing, and indexSize is a power of two at least twice linkedCount. last is the one found last.
+	// This lets a draw find its program without going through them all, which matters because a
+	// renderer's combiner has one for each mode it draws.
+	int* index;
+	int indexSize, last;
 	struct GglProg *prev, *next;
 };
 
@@ -353,6 +366,10 @@ struct GglDev {
 	// Where linked programs are kept (empty for nowhere), and how many were loaded from there.
 	char cacheDirectory[4096];
 	bool binaries;
+	// Whether the driver can compile and link in the background (KHR_parallel_shader_compile) for
+	// gfxPrepare. Its threads are only asked for at the first gfxPrepare, because a driver may keep them
+	// as long as the display.
+	bool parallel, parallelAsked;
 	int programsLoaded;
 
 	struct GglBuf* buffers;
@@ -465,6 +482,7 @@ void gglFramebuffersFree(struct GglDev* d);
 GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info);
 void gglDestroyProgram(GfxDevice* device, GfxProgram* program);
 void gglPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
+bool gglPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
 void gglBeginPass(GfxDevice* device, const struct GfxPass* pass);
 void gglEndPass(GfxDevice* device);
 void gglViewport(GfxDevice* device, float x, float y, float width, float height);

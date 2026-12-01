@@ -293,6 +293,10 @@ void gfxDestroyProgram(GfxDevice* device, GfxProgram* program);
 // Builds a pipeline ahead of time on one of the device's threads, for the draws that will need it, so
 // the first of them doesn't wait for the driver's compiler. A compute program's pipeline needs no layout.
 void gfxPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
+// Checks whether that pipeline is built, by gfxPrepare or by a draw, so that a draw with it won't wait
+// for the compiler. It never waits itself. It returns false while the pipeline is being built and for one
+// that was never requested. Meanwhile a renderer can draw with a slower, more general program.
+bool gfxPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout);
 
 // ---- Passes and draws
 

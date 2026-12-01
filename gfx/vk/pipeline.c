@@ -405,6 +405,23 @@ void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* s
 
 // ---- Programs
 
+bool gvkPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* state, const struct GfxLayout* layout) {
+	struct VkDev* d = DEV(device);
+	struct VkProg* p = PROG(program);
+	static const struct GfxState none = { 0 };
+	static const struct GfxLayout nothing = { { 0 }, 0, 0 };
+	state = state ? state : &none;
+	layout = layout && !p->compute ? layout : &nothing;
+	struct PipeKey key;
+	keyOf(d, p, state, layout, false, &key);
+	uint32_t const hash = hashBytes(&key, sizeof key);
+	pthread_mutex_lock(&d->lock);
+	struct Pipe* const pipe = *find(d, &key, hash);
+	bool const ready = pipe && pipe->status == PIPE_READY;
+	pthread_mutex_unlock(&d->lock);
+	return ready;
+}
+
 GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info) {
 	struct VkDev* d = DEV(device);
 	bool const compute = info->compute.words;

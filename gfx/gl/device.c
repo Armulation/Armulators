@@ -102,6 +102,9 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 		d->gl.GetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
 	}
 	d->binaries = formats > 0 && d->cacheDirectory[0];
+	// Link programs in the background for gfxPrepare, on as many of the driver's threads as it likes.
+	d->parallel = d->gl.MaxShaderCompilerThreadsKHR &&
+	              (gglHas(d, "GL_KHR_parallel_shader_compile") || gglHas(d, "GL_ARB_parallel_shader_compile"));
 	// Timer queries: timestamps from GL 3.3 or ARB_timer_query, or on GLES from EXT_disjoint_timer_query,
 	// whose timestamps may have no bits, leaving time elapsed alone. Mesa gives a GLES context the GL names
 	// too, which don't work there, so the EXT ones are loaded.
