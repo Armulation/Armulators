@@ -897,7 +897,7 @@ static bool ready(struct GglDev* d, bool compute) {
 		struct GglBuf* buffer = GGL_BUF(d->slots[b].ref.buffer);
 		switch (p->bindings[b]) {
 		case GFX_BIND_TEXTURE:
-			if (!t) {
+			if (!t && !(t = d->dummy)) {
 				gfxFail(&d->base, "%s's binding %d has no texture", p->name, b);
 				return false;
 			}

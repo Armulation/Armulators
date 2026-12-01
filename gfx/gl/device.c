@@ -179,6 +179,7 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 			}
 		}
 	}
+	d->dummy = GGL_TEX(gglCreateTexture(&d->base, &(struct GfxTextureInfo) { 1, 1, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED, 1 }));
 	return &d->base;
 }
 

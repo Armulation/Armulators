@@ -424,6 +424,8 @@ struct GglDev {
 	bool pushSent;
 
 	struct GglTex* screen;
+	// What a texture binding with no texture samples: zeros, as on Vulkan.
+	struct GglTex* dummy;
 };
 
 #define GGL(device) ((struct GglDev*) (device))
