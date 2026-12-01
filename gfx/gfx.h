@@ -327,6 +327,13 @@ struct GfxTarget {
 struct GfxPass {
 	struct GfxTarget colors[GFX_TARGETS_MAX];
 	struct GfxTarget depth;
+	// The pass's draws read color target 0, with programs that use GFX_BIND_TARGET and the target created
+	// with GFX_TEXTURE_FETCHED. The pass begins set up for them instead of switching over at the first
+	// one. On Vulkan that switch ends the pass and begins it again, which costs a tiler a load and a store
+	// of the targets and costs every GPU a wait. This only works with dynamic rendering. Some drivers
+	// (Turnip, with its feedback loops) make every pipeline in a render pass that reads its target wait on
+	// its overlaps, so with render passes the pass still switches at its first such draw.
+	bool fetch;
 };
 
 // Begins drawing into the pass's targets, until gfxEndPass. Commands that can't happen inside a pass (an

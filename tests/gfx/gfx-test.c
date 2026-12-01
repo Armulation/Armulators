@@ -220,9 +220,11 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	}
 	// Draws the program over the left half with a specialization that doesn't read the target (noFetch, so
 	// no rasterization order for it), between draws that do read it. The later draws must read what it
-	// wrote.
+	// wrote. The pass is begun ready for fetching (GfxPass.fetch).
 	{
-		beginCleared(d, t, 0, 0, 0, 1);
+		struct GfxPass pass = cleared(t, 0, 0, 0, 1);
+		pass.fetch = true;
+		gfxBeginPass(d, &pass);
 		depthOf(d, 0.0f);
 		struct GfxState over = s;
 		over.specs[0] = 1, over.noFetch = true;

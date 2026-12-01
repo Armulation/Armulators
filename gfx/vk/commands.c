@@ -689,6 +689,11 @@ void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	}
 	d->pass.layout.samples = samples;
 	d->pass.width = width, d->pass.height = height;
+	// If the pass's draws will read its target, the pass begins with it in the layout they read it in.
+	struct VkTex const* fetched = d->pass.textures[0];
+	if (pass->fetch && d->dynamicRendering && fetched && (fetched->usage & GFX_TEXTURE_FETCHED) && samples == 1 && d->base.caps.framebufferFetch) {
+		d->pass.local |= 1u;
+	}
 	d->pass.open = true;
 	d->viewport = (VkViewport) { 0.0f, 0.0f, (float) width, (float) height, 0.0f, 1.0f };
 	d->scissor = (VkRect2D) { { 0, 0 }, { (uint32_t) width, (uint32_t) height } };
