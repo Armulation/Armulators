@@ -397,6 +397,19 @@ struct VkDev {
 		// Whether the dynamic parts of the state (extended dynamic state and the stencil masks) have been
 		// set for this pass.
 		bool dynamic;
+		// With push descriptors, what each binding was last pushed with, for the program layout in
+		// pushedLayout (VK_NULL_HANDLE if not known). A draw pushes only the bindings that changed and the
+		// others keep theirs. This is forgotten when a texture or buffer is destroyed, because its handle
+		// may come back for a different object.
+		VkPipelineLayout pushedLayout[2];
+		struct Pushed {
+			VkDescriptorType type;
+			VkBuffer buffer;
+			VkDeviceSize offset, range;
+			VkSampler sampler;
+			VkImageView view;
+			VkImageLayout layout;
+		} pushed[2][GFX_BINDINGS_MAX];
 	} bound;
 	int pipelinesMade;
 

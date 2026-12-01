@@ -78,8 +78,9 @@ void gvkBufferFree(struct VkDev* d, struct VkBuf* b) {
 	memset(b, 0, sizeof *b);
 }
 
-// Unbinds an object that's going away from what the next draws use.
+// Unbinds an object that's going away from what the next draws use, and forgets what was pushed.
 static void forget(struct VkDev* d, const void* object) {
+	d->bound.pushedLayout[0] = d->bound.pushedLayout[1] = VK_NULL_HANDLE;
 	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
 		if (d->slots[i].buffer == object || d->slots[i].texture == object) {
 			d->slots[i] = (struct Slot) { 0 };

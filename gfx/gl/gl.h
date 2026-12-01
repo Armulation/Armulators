@@ -213,7 +213,11 @@ enum {
 	X(void, GetQueryiv, (GLenum target, GLenum name, GLint* value))                                                            \
 	X(void, GetQueryObjectuiv, (GLuint query, GLenum name, GLuint* value))                                                     \
 	X(void, GetQueryObjectui64v, (GLuint query, GLenum name, GLuint64* value))                                                 \
-	X(void, QueryCounter, (GLuint query, GLenum target))
+	X(void, QueryCounter, (GLuint query, GLenum target))                                                                       \
+	X(void, BindVertexBuffer, (GLuint binding, GLuint buffer, GLintptr offset, GLsizei stride))                               \
+	X(void, VertexAttribFormat, (GLuint index, GLint size, GLenum type, GLboolean normalized, GLuint offset))                  \
+	X(void, VertexAttribIFormat, (GLuint index, GLint size, GLenum type, GLuint offset))                                       \
+	X(void, VertexAttribBinding, (GLuint index, GLuint binding))
 
 struct GglFunctions {
 #define GGL_POINTER(ret, name, params) ret(*name) params;
@@ -414,6 +418,26 @@ struct GglDev {
 	float depthBias[2];
 	GLint viewport[4], scissor[4];
 	unsigned enabledAttributes;
+	// What GL has bound, so a draw only binds what changed. 0 means not known, and so does -1 for the
+	// active unit. It covers each unit's texture and sampler, and the range at each uniform and storage
+	// binding point, the push constants' included. Entries are forgotten when gfx frees what's bound, and
+	// by gfxGlForget.
+	GLuint unitTexture[GFX_BINDINGS_MAX], unitSampler[GFX_BINDINGS_MAX];
+	int activeUnit;
+	struct GglRange {
+		GLenum target;
+		GLuint buffer;
+		GLintptr offset;
+		GLsizeiptr size;
+	} ranges[GFX_BINDINGS_MAX + 1];
+	// Vertex attribute binding (GLES 3.1, GL 4.3). The attribute formats are set once for a state's layout,
+	// and a draw's vertices are then a single buffer binding. formatsSet and the buffer and offset record
+	// what's set.
+	bool vertexBinding, formatsSet;
+	uint16_t formatStride;
+	struct GfxVertexAttribute formats[GFX_ATTRIBUTES_MAX];
+	GLuint vertexBuffer;
+	GLintptr vertexOffset;
 	// The fixed state GL has, so it's only set again when it changes. appliedValid goes false after a clear
 	// or copy changes the masks or scissor. Also the program GL is using, and where the push constants are
 	// in the stream once they've been sent.
@@ -480,6 +504,13 @@ void gglFinish(GfxDevice* device);
 // commands.c
 void gglProgramFree(struct GglDev* d, struct GglProg* p);
 void gglPassRestore(struct GglDev* d);
+// Call after something (an upload) binds a texture to GL_TEXTURE_2D on the active unit, so the units'
+// bindings are known again.
+void gglTextureBound(struct GglDev* d, GLuint name);
+// Forgets what GL has bound: all of it, or what a texture or buffer that's being deleted is bound to.
+void gglBindingsForget(struct GglDev* d);
+void gglBindingsForgetTexture(struct GglDev* d, GLuint name);
+void gglBindingsForgetBuffer(struct GglDev* d, GLuint name);
 void gglFramebuffersForget(struct GglDev* d, struct GglTex* t);
 void gglFramebuffersFree(struct GglDev* d);
 GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info);

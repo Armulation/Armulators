@@ -91,6 +91,10 @@ GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t e
 	}
 	d->compute = d->version >= (d->es ? 31 : 43) && d->gl.DispatchCompute && d->gl.MemoryBarrier && d->gl.BindImageTexture;
 	d->baseVertex = d->version >= (d->es ? 32 : 32) && d->gl.DrawElementsBaseVertex;
+	d->vertexBinding = d->version >= (d->es ? 31 : 43) && d->gl.BindVertexBuffer && d->gl.VertexAttribFormat && d->gl.VertexAttribIFormat &&
+	                   d->gl.VertexAttribBinding;
+	// Nothing is known yet about what the caller's context has bound.
+	gglBindingsForget(d);
 	d->bufferStorage = d->gl.BufferStorage && (d->es ? gglHas(d, "GL_EXT_buffer_storage") : d->version >= 44 || gglHas(d, "GL_ARB_buffer_storage"));
 	if (!d->bufferStorage) {
 		d->gl.BufferStorage = NULL;

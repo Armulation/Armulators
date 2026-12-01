@@ -55,7 +55,8 @@ void gglSync(struct GglDev* d) {
 	struct GglTurn* t = &d->turns[d->turn];
 	for (int i = 0; i <= t->current && i < t->blockCount; ++i) {
 		struct GglBuf* b = t->blocks[i];
-		if (b->used > b->sent) {
+		// A persistently mapped, coherent block already has what the CPU wrote.
+		if (b->used > b->sent && !b->persistent) {
 			d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
 			if (!b->sent) {
 				d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) b->size, NULL, GL_STREAM_DRAW);
@@ -66,24 +67,52 @@ void gglSync(struct GglDev* d) {
 	}
 }
 
+// Makes a stream block. Where the driver has buffer storage, it's mapped persistently and coherently, so
+// the CPU writes where the GPU reads and nothing is sent before a draw. A turn's blocks are only written
+// again once its fence shows the GPU is done with them. Otherwise the block is the CPU's own memory, sent
+// as draws need it.
 static struct GglBuf* streamBlock(struct GglDev* d, size_t size) {
 	struct GglBuf* b = calloc(1, sizeof *b);
-	if (!b || !(b->bytes = malloc(size))) {
-		free(b);
+	if (!b) {
 		return NULL;
 	}
 	b->size = size, b->stream = true, b->usage = GFX_BUFFER_VERTEX | GFX_BUFFER_INDEX | GFX_BUFFER_UNIFORM | GFX_BUFFER_STORAGE;
 	d->gl.GenBuffers(1, &b->name);
 	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
-	d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) size, NULL, GL_STREAM_DRAW);
+	if (d->bufferStorage) {
+		GLbitfield const flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+		d->gl.BufferStorage(GL_COPY_WRITE_BUFFER, (GLsizeiptr) size, NULL, flags);
+		b->bytes = d->gl.MapBufferRange(GL_COPY_WRITE_BUFFER, 0, (GLsizeiptr) size, flags);
+		b->persistent = b->bytes != NULL;
+		if (!b->persistent) {
+			// Its storage can't be given again, so use a new buffer for the CPU's bytes.
+			d->gl.DeleteBuffers(1, &b->name);
+			d->gl.GenBuffers(1, &b->name);
+			d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+		}
+	}
+	if (!b->persistent) {
+		if (!(b->bytes = malloc(size))) {
+			d->gl.DeleteBuffers(1, &b->name);
+			free(b);
+			return NULL;
+		}
+		d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) size, NULL, GL_STREAM_DRAW);
+	}
 	d->used += size;
 	return b;
 }
 
 static void blockFree(struct GglDev* d, struct GglBuf* b) {
+	gglBindingsForgetBuffer(d, b->name);
+	if (b->persistent) {
+		d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
+		d->gl.UnmapBuffer(GL_COPY_WRITE_BUFFER);
+	} else {
+		free(b->bytes);
+	}
 	d->gl.DeleteBuffers(1, &b->name);
 	d->used -= b->size;
-	free(b->bytes);
 	free(b);
 }
 
@@ -232,6 +261,7 @@ void gglBufferFree(struct GglDev* d, struct GglBuf* b) {
 	} else {
 		free(b->mapped);
 	}
+	gglBindingsForgetBuffer(d, b->name);
 	d->gl.DeleteBuffers(1, &b->name);
 	d->used -= b->size;
 	GGL_UNLINK(d->buffers, b);
@@ -384,6 +414,7 @@ GfxTexture* gglCreateTexture(GfxDevice* device, const struct GfxTextureInfo* inf
 	} else {
 		d->gl.GenTextures(1, &t->name);
 		d->gl.BindTexture(GL_TEXTURE_2D, t->name);
+		gglTextureBound(d, t->name);
 		if (d->gl.TexStorage2D) {
 			d->gl.TexStorage2D(GL_TEXTURE_2D, 1, f.internal, t->width, t->height);
 		} else {
@@ -422,8 +453,13 @@ void gglTextureFree(struct GglDev* d, struct GglTex* t) {
 	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
 	if (t->renderbuffer) {
 		d->gl.DeleteRenderbuffers(1, &t->renderbuffer);
-	} else if (!t->wrapped) {
-		d->gl.DeleteTextures(1, &t->name);
+	} else {
+		// Forgotten even when wrapped, because GL may give the name to another texture once its owner
+		// deletes it.
+		gglBindingsForgetTexture(d, t->name);
+		if (!t->wrapped) {
+			d->gl.DeleteTextures(1, &t->name);
+		}
 	}
 	if (!t->wrapped) {
 		d->used -= (size_t) t->width * (size_t) t->height * (size_t) bytes * (size_t) t->samples;
@@ -504,6 +540,7 @@ void gglUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 		++d->flushes;
 	}
 	d->gl.BindTexture(GL_TEXTURE_2D, t->name);
+	gglTextureBound(d, t->name);
 	if (t->format == GFX_FORMAT_BGRA8 && !t->swizzled) {
 		// Swap red and blue a row at a time. This is a target's texture, which is drawn into as RGBA.
 		uint8_t* swapped = malloc(row);

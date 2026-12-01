@@ -811,53 +811,152 @@ static void applyState(struct GglDev* d) {
 	}
 }
 
+static const struct {
+	GLint size;
+	GLenum type;
+	bool integer, normalized;
+} attributeFormats[] = {
+	[GFX_FLOAT] = { 1, GL_FLOAT, false, false },          [GFX_FLOAT2] = { 2, GL_FLOAT, false, false },
+	[GFX_FLOAT3] = { 3, GL_FLOAT, false, false },         [GFX_FLOAT4] = { 4, GL_FLOAT, false, false },
+	[GFX_UBYTE4] = { 4, GL_UNSIGNED_BYTE, false, true },  [GFX_UBYTE4_UINT] = { 4, GL_UNSIGNED_BYTE, true, false },
+	[GFX_SHORT2] = { 2, GL_SHORT, true, false },          [GFX_USHORT2] = { 2, GL_UNSIGNED_SHORT, true, false },
+	[GFX_INT] = { 1, GL_INT, true, false },               [GFX_INT2] = { 2, GL_INT, true, false },
+	[GFX_INT4] = { 4, GL_INT, true, false },              [GFX_UINT] = { 1, GL_UNSIGNED_INT, true, false },
+	[GFX_UINT2] = { 2, GL_UNSIGNED_INT, true, false },    [GFX_UINT4] = { 4, GL_UNSIGNED_INT, true, false },
+};
+
+// Enables the attributes in the mask and disables the rest.
+static void attributesEnabled(struct GglDev* d, unsigned enabled) {
+	for (unsigned l = 0; l < 16; ++l) {
+		if ((enabled ^ d->enabledAttributes) & 1u << l) {
+			enabled & 1u << l ? d->gl.EnableVertexAttribArray(l) : d->gl.DisableVertexAttribArray(l);
+		}
+	}
+	d->enabledAttributes = enabled;
+}
+
 // Sets up the vertex buffer's attributes, starting first vertices in (for a base vertex GL can't take).
+// With vertex attribute binding, the formats are only set when the state's layout changes, and a draw
+// only binds where its vertices are, when that changes. Otherwise every attribute's pointer is set again.
 static void attributes(struct GglDev* d, int first) {
 	struct GfxState const* s = &d->state;
-	unsigned enabled = 0;
 	struct GglBuf* b = GGL_BUF(d->vertices.buffer);
 	if (b) {
 		gglSendShared(d, b);
+	}
+	if (d->vertexBinding) {
+		if (!d->formatsSet || d->formatStride != s->stride || memcmp(d->formats, s->attributes, sizeof d->formats)) {
+			unsigned enabled = 0;
+			for (int i = 0; i < GFX_ATTRIBUTES_MAX; ++i) {
+				struct GfxVertexAttribute const a = s->attributes[i];
+				if (a.format == GFX_ATTRIBUTE_NONE || a.format > GFX_UINT4) {
+					continue;
+				}
+				if (attributeFormats[a.format].integer) {
+					d->gl.VertexAttribIFormat(a.location, attributeFormats[a.format].size, attributeFormats[a.format].type, a.offset);
+				} else {
+					d->gl.VertexAttribFormat(a.location, attributeFormats[a.format].size, attributeFormats[a.format].type,
+					                         attributeFormats[a.format].normalized, a.offset);
+				}
+				d->gl.VertexAttribBinding(a.location, 0);
+				enabled |= 1u << a.location;
+			}
+			attributesEnabled(d, enabled);
+			memcpy(d->formats, s->attributes, sizeof d->formats);
+			d->formatStride = s->stride, d->formatsSet = true;
+			// The stride is part of the buffer binding, so bind it again.
+			d->vertexBuffer = 0;
+		}
+		GLintptr const offset = (GLintptr) (d->vertices.offset + (size_t) first * s->stride);
+		if (b && (d->vertexBuffer != b->name || d->vertexOffset != offset)) {
+			d->gl.BindVertexBuffer(0, b->name, offset, s->stride);
+			d->vertexBuffer = b->name, d->vertexOffset = offset;
+		}
+		return;
+	}
+	unsigned enabled = 0;
+	if (b) {
 		d->gl.BindBuffer(GL_ARRAY_BUFFER, b->name);
 	}
 	for (int i = 0; b && i < GFX_ATTRIBUTES_MAX; ++i) {
 		struct GfxVertexAttribute const a = s->attributes[i];
-		if (a.format == GFX_ATTRIBUTE_NONE) {
-			continue;
-		}
-		static const struct {
-			GLint size;
-			GLenum type;
-			bool integer, normalized;
-		} formats[] = {
-			[GFX_FLOAT] = { 1, GL_FLOAT, false, false },          [GFX_FLOAT2] = { 2, GL_FLOAT, false, false },
-			[GFX_FLOAT3] = { 3, GL_FLOAT, false, false },         [GFX_FLOAT4] = { 4, GL_FLOAT, false, false },
-			[GFX_UBYTE4] = { 4, GL_UNSIGNED_BYTE, false, true },  [GFX_UBYTE4_UINT] = { 4, GL_UNSIGNED_BYTE, true, false },
-			[GFX_SHORT2] = { 2, GL_SHORT, true, false },          [GFX_USHORT2] = { 2, GL_UNSIGNED_SHORT, true, false },
-			[GFX_INT] = { 1, GL_INT, true, false },               [GFX_INT2] = { 2, GL_INT, true, false },
-			[GFX_INT4] = { 4, GL_INT, true, false },              [GFX_UINT] = { 1, GL_UNSIGNED_INT, true, false },
-			[GFX_UINT2] = { 2, GL_UNSIGNED_INT, true, false },    [GFX_UINT4] = { 4, GL_UNSIGNED_INT, true, false },
-		};
-		if (a.format > GFX_UINT4) {
+		if (a.format == GFX_ATTRIBUTE_NONE || a.format > GFX_UINT4) {
 			continue;
 		}
 		const void* at = (const void*) (d->vertices.offset + a.offset + (size_t) first * s->stride);
-		if (formats[a.format].integer) {
-			d->gl.VertexAttribIPointer(a.location, formats[a.format].size, formats[a.format].type, s->stride, at);
+		if (attributeFormats[a.format].integer) {
+			d->gl.VertexAttribIPointer(a.location, attributeFormats[a.format].size, attributeFormats[a.format].type, s->stride, at);
 		} else {
-			d->gl.VertexAttribPointer(a.location, formats[a.format].size, formats[a.format].type, formats[a.format].normalized, s->stride, at);
-		}
-		if (!(d->enabledAttributes & 1u << a.location)) {
-			d->gl.EnableVertexAttribArray(a.location);
+			d->gl.VertexAttribPointer(a.location, attributeFormats[a.format].size, attributeFormats[a.format].type, attributeFormats[a.format].normalized,
+			                          s->stride, at);
 		}
 		enabled |= 1u << a.location;
 	}
-	for (unsigned l = 0; l < 16; ++l) {
-		if ((d->enabledAttributes & ~enabled) & 1u << l) {
-			d->gl.DisableVertexAttribArray(l);
+	attributesEnabled(d, enabled);
+}
+
+// ---- What GL has bound
+
+void gglBindingsForget(struct GglDev* d) {
+	memset(d->unitTexture, 0, sizeof d->unitTexture);
+	memset(d->unitSampler, 0, sizeof d->unitSampler);
+	memset(d->ranges, 0, sizeof d->ranges);
+	d->activeUnit = -1;
+	d->formatsSet = false;
+	d->vertexBuffer = 0;
+}
+
+void gglBindingsForgetTexture(struct GglDev* d, GLuint name) {
+	for (int u = 0; u < GFX_BINDINGS_MAX; ++u) {
+		if (d->unitTexture[u] == name) {
+			d->unitTexture[u] = 0;
 		}
 	}
-	d->enabledAttributes = enabled;
+}
+
+void gglBindingsForgetBuffer(struct GglDev* d, GLuint name) {
+	for (int i = 0; i <= GFX_BINDINGS_MAX; ++i) {
+		if (d->ranges[i].buffer == name) {
+			d->ranges[i].buffer = 0;
+		}
+	}
+	if (d->vertexBuffer == name) {
+		d->vertexBuffer = 0;
+	}
+}
+
+void gglTextureBound(struct GglDev* d, GLuint name) {
+	if (d->activeUnit >= 0) {
+		d->unitTexture[d->activeUnit] = name;
+	} else {
+		memset(d->unitTexture, 0, sizeof d->unitTexture);
+	}
+}
+
+// Binds a unit's texture and sampler unless they're already bound.
+static void unitBind(struct GglDev* d, int unit, GLuint texture, GLuint sampler) {
+	if (d->unitTexture[unit] != texture) {
+		if (d->activeUnit != unit) {
+			d->gl.ActiveTexture(GL_TEXTURE0 + (GLenum) unit);
+			d->activeUnit = unit;
+		}
+		d->gl.BindTexture(GL_TEXTURE_2D, texture);
+		d->unitTexture[unit] = texture;
+	}
+	if (d->unitSampler[unit] != sampler) {
+		d->gl.BindSampler((GLuint) unit, sampler);
+		d->unitSampler[unit] = sampler;
+	}
+}
+
+// Binds a buffer's range at a binding point unless it's already bound there. GFX_BINDINGS_MAX is the
+// push constants' point.
+static void rangeBind(struct GglDev* d, int point, GLenum target, GLuint buffer, GLintptr offset, GLsizeiptr size) {
+	struct GglRange* r = &d->ranges[point];
+	if (r->target != target || r->buffer != buffer || r->offset != offset || r->size != size) {
+		d->gl.BindBufferRange(target, (GLuint) (point == GFX_BINDINGS_MAX ? GGL_PUSH_BINDING : point), buffer, offset, size);
+		*r = (struct GglRange) { target, buffer, offset, size };
+	}
 }
 
 // Gets ready for a draw or dispatch. Uses the program for the state's constants, sends the streams, and
@@ -890,7 +989,7 @@ static bool ready(struct GglDev* d, bool compute) {
 	}
 	gglSync(d);
 	if (p->push) {
-		d->gl.BindBufferRange(GL_UNIFORM_BUFFER, GGL_PUSH_BINDING, GGL_BUF(d->pushRef.buffer)->name, (GLintptr) d->pushRef.offset, GFX_CONSTANTS_MAX);
+		rangeBind(d, GFX_BINDINGS_MAX, GL_UNIFORM_BUFFER, GGL_BUF(d->pushRef.buffer)->name, (GLintptr) d->pushRef.offset, GFX_CONSTANTS_MAX);
 	}
 	for (int b = 0; b < GFX_BINDINGS_MAX; ++b) {
 		struct GglTex* t = d->slots[b].texture;
@@ -901,14 +1000,12 @@ static bool ready(struct GglDev* d, bool compute) {
 				gfxFail(&d->base, "%s's binding %d has no texture", p->name, b);
 				return false;
 			}
-			d->gl.ActiveTexture(GL_TEXTURE0 + (GLenum) b);
-			d->gl.BindTexture(GL_TEXTURE_2D, t->name);
 			t->sampled = d->flushes + 1;
 			{
 				// An integer texture is never filtered, because GL won't sample one that is.
 				struct GfxSampler const s = d->slots[b].sampler;
 				int const filter = gglFormat(t->format).integer ? GFX_NEAREST : s.filter == GFX_LINEAR;
-				d->gl.BindSampler((GLuint) b, d->samplers[filter][s.wrapU < 3 ? s.wrapU : 0][s.wrapV < 3 ? s.wrapV : 0]);
+				unitBind(d, b, t->name, d->samplers[filter][s.wrapU < 3 ? s.wrapU : 0][s.wrapV < 3 ? s.wrapV : 0]);
 			}
 			break;
 		case GFX_BIND_UNIFORM:
@@ -918,8 +1015,8 @@ static bool ready(struct GglDev* d, bool compute) {
 				return false;
 			}
 			gglSendShared(d, buffer);
-			d->gl.BindBufferRange(p->bindings[b] == GFX_BIND_UNIFORM ? GL_UNIFORM_BUFFER : GL_SHADER_STORAGE_BUFFER, (GLuint) b, buffer->name,
-			                      (GLintptr) d->slots[b].ref.offset, (GLsizeiptr) d->slots[b].size);
+			rangeBind(d, b, p->bindings[b] == GFX_BIND_UNIFORM ? GL_UNIFORM_BUFFER : GL_SHADER_STORAGE_BUFFER, buffer->name, (GLintptr) d->slots[b].ref.offset,
+			          (GLsizeiptr) d->slots[b].size);
 			break;
 		case GFX_BIND_STORAGE_TEXTURE:
 			if (!t || !d->gl.BindImageTexture) {

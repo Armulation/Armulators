@@ -247,7 +247,11 @@ static void suspend(struct VkDev* d) {
 		}
 		d->pass.active = false;
 		d->barrierNeeded = true;
-		d->bound.pipeline[0] = VK_NULL_HANDLE, d->bound.program[0] = NULL;
+		// The resumed pass may need a different pipeline, and its textures may be in other layouts by
+		// then, so the program's descriptors are checked again and the changed ones pushed. Push
+		// constants stay bound across passes.
+		d->bound.pipeline[0] = VK_NULL_HANDLE;
+		d->bound.slotsVersion[0] = d->slotsVersion - 1;
 		d->bound.viewport = d->bound.scissor = false;
 	}
 }
@@ -925,7 +929,28 @@ static bool bindSet(struct VkDev* d, int point) {
 	}
 	VkPipelineBindPoint const bindPoint = point ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS;
 	if (d->pushDescriptors) {
-		d->vk.CmdPushDescriptorSetKHR(d->cb, bindPoint, p->layout, 0, n, writes);
+		// Push only what changed since the last push for this layout, or everything for a new layout.
+		bool const all = d->bound.pushedLayout[point] != p->layout;
+		uint32_t m = 0;
+		for (uint32_t i = 0; i < n; ++i) {
+			struct Pushed now;
+			memset(&now, 0, sizeof now);
+			now.type = writes[i].descriptorType;
+			if (writes[i].pBufferInfo) {
+				now.buffer = writes[i].pBufferInfo->buffer, now.offset = writes[i].pBufferInfo->offset, now.range = writes[i].pBufferInfo->range;
+			} else {
+				now.sampler = writes[i].pImageInfo->sampler, now.view = writes[i].pImageInfo->imageView, now.layout = writes[i].pImageInfo->imageLayout;
+			}
+			struct Pushed* was = &d->bound.pushed[point][writes[i].dstBinding];
+			if (all || memcmp(was, &now, sizeof now)) {
+				*was = now;
+				writes[m++] = writes[i];
+			}
+		}
+		d->bound.pushedLayout[point] = p->layout;
+		if (m) {
+			d->vk.CmdPushDescriptorSetKHR(d->cb, bindPoint, p->layout, 0, m, writes);
+		}
 		return true;
 	}
 	VkDescriptorSet const set = allocate(d, p->setLayout);
