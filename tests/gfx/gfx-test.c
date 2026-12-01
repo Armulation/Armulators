@@ -313,6 +313,77 @@ static void testDepth(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	CHECK(px && pixel(px, W, 16, 32) == 0xffff00ffu && pixel(px, W, 48, 32) == 0x000000ffu, "stencil: %08x %08x", px ? pixel(px, W, 16, 32) : 0,
 	      px ? pixel(px, W, 48, 32) : 0);
 	gfxDestroyTexture(d, z);
+
+	// Copies depth and stencil into a texture twice as wide, then draws against the copy. The left half is
+	// marked in stencil at depth 0.25, and the right half stays at depth 1. A quad at 0.5 is drawn only where
+	// both stencil and depth let it, which is nowhere. One at 0.1 is drawn where the stencil lets it, which
+	// is the left half.
+	z = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, 1 });
+	GfxTexture* wide = gfxCreateTexture(d, &(struct GfxTextureInfo) { 2 * W, H, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, 1 });
+	CHECK(z && wide, "no depth and stencil: %s", gfxError(d));
+	pass = cleared(t, 0, 0, 0, 1);
+	pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
+	gfxBeginPass(d, &pass);
+	s = colorState();
+	s.depthTest = s.depthWrite = true, s.depthCompare = GFX_ALWAYS, s.noWrite = 15;
+	s.stencil = true, s.stencilCompare = GFX_ALWAYS, s.stencilPass = GFX_REPLACE, s.stencilRead = s.stencilWrite = 0xff;
+	gfxUse(d, p->color, &s);
+	gfxStencilReference(d, 1);
+	depthOf(d, 0.25f);
+	quad(d, -1, -1, 0, 1, 0xffffffffu, false);
+	gfxEndPass(d);
+	gfxCopyTexture(d, wide, W, 0, z, 0, 0, W, H);
+	GfxTexture* t2 = target(d, 2 * W, H, GFX_FORMAT_RGBA8);
+	pass = cleared(t2, 0, 0, 0, 1);
+	pass.depth = (struct GfxTarget) { wide, GFX_LOAD, false, { 0 } };
+	gfxBeginPass(d, &pass);
+	s = colorState();
+	s.depthTest = true, s.depthCompare = GFX_LESS;
+	s.stencil = true, s.stencilCompare = GFX_EQUAL, s.stencilRead = s.stencilWrite = 0xff;
+	gfxUse(d, p->color, &s);
+	gfxStencilReference(d, 1);
+	depthOf(d, 0.5f);
+	quad(d, -1, -1, 1, 1, 0xff0000ffu, false);
+	depthOf(d, 0.1f);
+	quad(d, -1, -1, 1, 1, 0x00ff00ffu, false);
+	gfxEndPass(d);
+	GfxReadback* r2 = gfxCreateReadback(d, 2 * W * H * 4);
+	px = r2 ? readAll(d, r2, t2, 2 * W, H) : NULL;
+	CHECK(px && pixel(px, 2 * W, W + 16, 32) == 0x00ff00ffu && pixel(px, 2 * W, W + 48, 32) == 0x000000ffu && pixel(px, 2 * W, 16, 32) == 0x000000ffu,
+	      "depth copied: %08x %08x %08x", px ? pixel(px, 2 * W, W + 16, 32) : 0, px ? pixel(px, 2 * W, W + 48, 32) : 0, px ? pixel(px, 2 * W, 16, 32) : 0);
+	gfxDestroyReadback(d, r2);
+	gfxDestroyTexture(d, t2);
+	gfxDestroyTexture(d, wide);
+
+	// Clears the stencil alone. All of the target is marked at depth 0.25, then the left half's stencil is
+	// cleared. A quad at 0.5 is drawn where the stencil is clear, which is nowhere because the depth stayed.
+	// One at 0.1 is drawn where it's marked, which is the right half.
+	pass = cleared(t, 0, 0, 0, 1);
+	pass.depth = (struct GfxTarget) { z, GFX_CLEAR, false, { 1.0f, 0.0f } };
+	gfxBeginPass(d, &pass);
+	s = colorState();
+	s.depthTest = s.depthWrite = true, s.depthCompare = GFX_ALWAYS, s.noWrite = 15;
+	s.stencil = true, s.stencilCompare = GFX_ALWAYS, s.stencilPass = GFX_REPLACE, s.stencilRead = s.stencilWrite = 0xff;
+	gfxUse(d, p->color, &s);
+	gfxStencilReference(d, 1);
+	depthOf(d, 0.25f);
+	quad(d, -1, -1, 1, 1, 0xffffffffu, false);
+	gfxClearRect(d, GFX_CLEAR_STENCIL, 0, 0, W / 2, H, (const float[4]) { 0, 0, 0, 0 });
+	s = colorState();
+	s.depthTest = true, s.depthCompare = GFX_LESS;
+	s.stencil = true, s.stencilCompare = GFX_EQUAL, s.stencilRead = s.stencilWrite = 0xff;
+	gfxUse(d, p->color, &s);
+	gfxStencilReference(d, 0);
+	depthOf(d, 0.5f);
+	quad(d, -1, -1, 1, 1, 0xff0000ffu, false);
+	gfxStencilReference(d, 1);
+	depthOf(d, 0.1f);
+	quad(d, -1, -1, 1, 1, 0x00ff00ffu, false);
+	gfxEndPass(d);
+	px = readAll(d, r, t, W, H);
+	CHECK(px && pixel(px, W, 16, 32) == 0x000000ffu && pixel(px, W, 48, 32) == 0x00ff00ffu, "stencil cleared: %08x %08x", px ? pixel(px, W, 16, 32) : 0,
+	      px ? pixel(px, W, 48, 32) : 0);
+	gfxDestroyTexture(d, z);
 	gfxDestroyTexture(d, t);
 }
 

@@ -686,7 +686,16 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		return;
 	}
 	d->gl.Scissor(x, y, width, height);
-	if (target < 0) {
+	if (target == GFX_CLEAR_STENCIL) {
+		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
+		if (!t || t->format != GFX_FORMAT_DEPTH_STENCIL) {
+			gfxFail(device, "a stencil clear of a pass with no stencil");
+		} else {
+			GLint const stencil = (GLint) value[1];
+			d->gl.StencilMask(0xFF);
+			d->gl.ClearBufferiv(GL_STENCIL, 0, &stencil);
+		}
+	} else if (target < 0) {
 		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
 		d->gl.DepthMask(1);
 		if (t && t->format == GFX_FORMAT_DEPTH_STENCIL) {

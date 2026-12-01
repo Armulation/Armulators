@@ -181,6 +181,8 @@ void gfxDestroyTexture(GfxDevice* device, GfxTexture* texture);
 // Uploads pixels into a rectangle of a color texture, in order with the commands around it. pitch is the
 // number of bytes from one row to the next, or 0 for packed rows.
 void gfxUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int width, int height, const void* pixels, size_t pitch);
+// Copies a rectangle between textures with the same pixel size. Color textures copy their color, and
+// depth textures of the same depth format copy both depth and stencil.
 void gfxCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width,
                     int height);
 // Copies a rectangle (x, y, width, height) of one color texture into a rectangle of another, scaling it.
@@ -333,7 +335,9 @@ void gfxBlendColor(GfxDevice* device, const float color[4]);
 void gfxStencilReference(GfxDevice* device, int reference);
 void gfxDepthBias(GfxDevice* device, float constant, float slope);
 // Clears a rectangle of one of the pass's targets to value. target is a color target index (0 up), or -1
-// for the depth target.
+// for the depth target, with value holding depth then stencil. GFX_CLEAR_STENCIL clears only the depth
+// target's stencil, to value[1], and keeps its depth.
+enum { GFX_CLEAR_STENCIL = -2 };
 void gfxClearRect(GfxDevice* device, int target, int x, int y, int width, int height, const float value[4]);
 
 // Sets the program and state that the next draws or dispatches use.

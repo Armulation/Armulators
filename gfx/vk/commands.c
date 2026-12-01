@@ -762,9 +762,9 @@ void gvkDepthBias(GfxDevice* device, float constant, float slope) {
 
 void gvkClearRect(GfxDevice* device, int target, int x, int y, int width, int height, const float value[4]) {
 	struct VkDev* d = DEV(device);
-	struct VkTex* t = d->pass.open && target >= -1 && target < GFX_TARGETS_MAX ? d->pass.textures[target < 0 ? GFX_TARGETS_MAX : target] : NULL;
-	if (!t) {
-		gfxFail(device, "a clear of no target of the pass");
+	struct VkTex* t = d->pass.open && target >= GFX_CLEAR_STENCIL && target < GFX_TARGETS_MAX ? d->pass.textures[target < 0 ? GFX_TARGETS_MAX : target] : NULL;
+	if (!t || (target == GFX_CLEAR_STENCIL && !(t->aspect & VK_IMAGE_ASPECT_STENCIL_BIT))) {
+		gfxFail(device, "a clear of no target of the pass (or of no stencil)");
 		return;
 	}
 	int const x1 = x + width < d->pass.width ? x + width : d->pass.width, y1 = y + height < d->pass.height ? y + height : d->pass.height;
@@ -772,7 +772,8 @@ void gvkClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 	if (x >= x1 || y >= y1 || (!d->pass.active && !activate(d, NULL, 0))) {
 		return;
 	}
-	VkClearAttachment const attachment = { t->aspect, target < 0 ? 0 : (uint32_t) target, clearOf(t, value) };
+	VkClearAttachment const attachment = { target == GFX_CLEAR_STENCIL ? VK_IMAGE_ASPECT_STENCIL_BIT : t->aspect, target < 0 ? 0 : (uint32_t) target,
+		                                   clearOf(t, value) };
 	VkClearRect const rect = { { { x, y }, { (uint32_t) (x1 - x), (uint32_t) (y1 - y) } }, 0, 1 };
 	d->vk.CmdClearAttachments(d->cb, 1, &attachment, 1, &rect);
 }

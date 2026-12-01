@@ -142,6 +142,7 @@ enum {
 	X(void, ClearBufferfv, (GLenum buffer, GLint drawbuffer, const GLfloat* value))                                            \
 	X(void, ClearBufferuiv, (GLenum buffer, GLint drawbuffer, const GLuint* value))                                            \
 	X(void, ClearBufferfi, (GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil))                                   \
+	X(void, ClearBufferiv, (GLenum buffer, GLint drawbuffer, const GLint* value))                                              \
 	X(void, ReadPixels, (GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void* pixels))           \
 	X(GLuint, CreateShader, (GLenum type))                                                                                     \
 	X(void, ShaderSource, (GLuint shader, GLsizei count, const GLchar* const* strings, const GLint* lengths))                  \

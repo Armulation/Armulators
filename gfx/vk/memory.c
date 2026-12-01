@@ -455,7 +455,19 @@ static VkCommandBuffer copying(struct VkDev* d, struct VkTex* to, struct VkTex* 
 void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxTexture* from, int fromX, int fromY, int width, int height) {
 	struct VkDev* d = DEV(device);
 	struct VkTex *a = TEX(to), *b = TEX(from);
-	if (!colorRect(device, a, toX, toY, width, height) || !colorRect(device, b, fromX, fromY, width, height)) {
+	// Depth, and its stencil, is only copied between textures with the same depth format and samples.
+	bool const depth = gfxFormatIsDepth(a->format) || gfxFormatIsDepth(b->format);
+	if (depth) {
+		if (a->format != b->format || a->samples != b->samples || ((a->usage | b->usage) & GFX_TEXTURE_TRANSIENT)) {
+			gfxFail(device, "a depth copy between textures of other formats or samples, or transient ones");
+			return;
+		}
+		if (toX < 0 || toY < 0 || fromX < 0 || fromY < 0 || width < 1 || height < 1 || toX + width > a->width || toY + height > a->height ||
+		    fromX + width > b->width || fromY + height > b->height) {
+			gfxFail(device, "a rectangle outside its texture");
+			return;
+		}
+	} else if (!colorRect(device, a, toX, toY, width, height) || !colorRect(device, b, fromX, fromY, width, height)) {
 		return;
 	}
 	if (gfxFormatBytes(a->format) != gfxFormatBytes(b->format)) {
@@ -463,8 +475,8 @@ void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
 		return;
 	}
 	VkCommandBuffer cb = copying(d, a, b);
-	VkImageCopy const copy = { { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { fromX, fromY, 0 }, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, { toX, toY, 0 },
-		                       { (uint32_t) width, (uint32_t) height, 1 } };
+	VkImageAspectFlags const aspect = depth ? a->aspect : VK_IMAGE_ASPECT_COLOR_BIT;
+	VkImageCopy const copy = { { aspect, 0, 0, 1 }, { fromX, fromY, 0 }, { aspect, 0, 0, 1 }, { toX, toY, 0 }, { (uint32_t) width, (uint32_t) height, 1 } };
 	d->vk.CmdCopyImage(cb, b->image, b->layout, a->image, a->layout, 1, &copy);
 }
 
