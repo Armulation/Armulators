@@ -198,7 +198,9 @@ static VkPipeline make(struct VkDev* d, const struct VkProg* p, const struct Gfx
 	if (d->dynamicState2) {
 		dynamics[dynamicCount++] = VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE;
 	}
-	if (d->dynamicBlend) {
+	// None for a pass without color targets, because setDynamic has nothing to set them for, and a draw
+	// needs everything its pipeline leaves dynamic to be set.
+	if (d->dynamicBlend && colors) {
 		dynamics[dynamicCount++] = VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT;
 		dynamics[dynamicCount++] = VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT;
 		dynamics[dynamicCount++] = VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT;
@@ -379,11 +381,14 @@ void gvkPrepare(GfxDevice* device, GfxProgram* program, const struct GfxState* s
 	static const struct GfxLayout nothing = { { 0 }, 0, 0 };
 	state = state ? state : &none;
 	layout = layout && !p->compute ? layout : &nothing;
+	// A program that reads its target draws in a pass marked as fetching, since draws mark the pass before
+	// they look up their pipeline. So its pipeline is made for that pass's input attachment, matching the
+	// key the draw will look up.
 	struct PipeKey key;
-	keyOf(d, p, state, layout, false, &key);
+	keyOf(d, p, state, layout, p->fetches, &key);
 	uint32_t const hash = hashBytes(&key, sizeof key);
 	// The render pass is looked up here, on the thread that keeps the cache of them.
-	VkRenderPass const pass = p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout, false);
+	VkRenderPass const pass = p->compute || d->dynamicRendering ? VK_NULL_HANDLE : compatiblePass(d, layout, p->fetches);
 	pthread_mutex_lock(&d->lock);
 	if (!*find(d, &key, hash)) {
 		if (!d->workerStarted) {
@@ -412,8 +417,10 @@ bool gvkPrepared(GfxDevice* device, GfxProgram* program, const struct GfxState* 
 	static const struct GfxLayout nothing = { { 0 }, 0, 0 };
 	state = state ? state : &none;
 	layout = layout && !p->compute ? layout : &nothing;
+	// Look for the pipeline gvkPrepare makes. For a program that reads its target, that's the one for a
+	// pass that does.
 	struct PipeKey key;
-	keyOf(d, p, state, layout, false, &key);
+	keyOf(d, p, state, layout, p->fetches, &key);
 	uint32_t const hash = hashBytes(&key, sizeof key);
 	pthread_mutex_lock(&d->lock);
 	struct Pipe* const pipe = *find(d, &key, hash);

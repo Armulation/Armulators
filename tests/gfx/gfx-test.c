@@ -212,6 +212,30 @@ static void testFetch(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		      "begun %s: %08x %08x %08x", first ? "fetching" : "not fetching", px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0,
 		      px ? pixel(px, W, 48, 56) : 0);
 	}
+	// The pipeline made ahead with gfxPrepare must be the one its draws use. It has to become ready, and on
+	// Vulkan no other pipeline may be made when it draws in a pass that reads its target.
+	struct GfxLayout const layout = { { GFX_FORMAT_RGBA8 }, GFX_FORMAT_NONE, 1 };
+	gfxPrepare(d, fetch, &s, &layout);
+	bool ready = false;
+	for (int wait = 0; wait < 1000 && !(ready = gfxPrepared(d, fetch, &s, &layout)); ++wait) {
+		nanosleep(&(struct timespec) { 0, 10 * 1000 * 1000 }, NULL);
+	}
+	CHECK(ready, "the fetching program's prepared pipeline isn't ready after ten seconds");
+	int const before = gfxCaps(d)->gl ? 0 : gfxVkPipelines(d);
+	beginCleared(d, t, 0, 0, 0, 1);
+	gfxUse(d, fetch, &s);
+	GfxRef ref;
+	struct Vertex* v = gfxStream(d, 6 * sizeof *v, 4, &ref);
+	static const float corners[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+	for (int q = 0; q < 6; ++q) {
+		v[q] = (struct Vertex) { corners[q][0], corners[q][1], { 1, 2, 3, 0 } };
+	}
+	gfxBindVertices(d, ref);
+	gfxDraw(d, 6, 0);
+	gfxEndPass(d);
+	const uint8_t* px = readAll(d, r, t, W, H);
+	CHECK(px && pixel(px, W, 32, 32) == 0x010203ffu, "prepared fetching draw: %08x", px ? pixel(px, W, 32, 32) : 0);
+	CHECK(gfxCaps(d)->gl || gfxVkPipelines(d) == before, "a fetching draw made %d pipelines besides the prepared one", gfxVkPipelines(d) - before);
 	gfxDestroyProgram(d, fetch);
 	gfxDestroyTexture(d, t);
 }
@@ -290,6 +314,34 @@ static void testDepth(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 		const uint8_t* px = readAll(d, r, t, W, H);
 		CHECK(px && pixel(px, W, 16, 32) == 0x0000ffffu && pixel(px, W, 48, 32) == 0x00ff00ffu, "transient %d: %08x %08x", transient,
 		      px ? pixel(px, W, 16, 32) : 0, px ? pixel(px, W, 48, 32) : 0);
+		gfxDestroyTexture(d, z);
+	}
+
+	// A pass with depth alone draws the left half at 0.25. It has no colors, so the pipeline has no blend
+	// state to set. Then a pass with color draws a quad at 0.5 against that depth, which must only cover the
+	// right half.
+	{
+		GfxTexture* z = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_DEPTH, GFX_TEXTURE_TARGET, 1 });
+		CHECK(z, "no depth: %s", gfxError(d));
+		gfxBeginPass(d, &(struct GfxPass) { .depth = { z, GFX_CLEAR, false, { 1.0f } } });
+		struct GfxState s = colorState();
+		s.depthTest = s.depthWrite = true, s.depthCompare = GFX_ALWAYS, s.noWrite = 15;
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.25f);
+		quad(d, -1, -1, 0, 1, 0xffffffffu, false);
+		gfxEndPass(d);
+		struct GfxPass pass = cleared(t, 0, 0, 0, 1);
+		pass.depth = (struct GfxTarget) { z, GFX_LOAD, false, { 0 } };
+		gfxBeginPass(d, &pass);
+		s = colorState();
+		s.depthTest = true, s.depthCompare = GFX_LESS;
+		gfxUse(d, p->color, &s);
+		depthOf(d, 0.5f);
+		quad(d, -1, -1, 1, 1, 0x00ff00ffu, false);
+		gfxEndPass(d);
+		const uint8_t* px = readAll(d, r, t, W, H);
+		CHECK(px && pixel(px, W, 16, 32) == 0x000000ffu && pixel(px, W, 48, 32) == 0x00ff00ffu, "depth alone: %08x %08x", px ? pixel(px, W, 16, 32) : 0,
+		      px ? pixel(px, W, 48, 32) : 0);
 		gfxDestroyTexture(d, z);
 	}
 
