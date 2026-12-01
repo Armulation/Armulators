@@ -255,6 +255,27 @@ void gfxGlPresent(GfxDevice* device, unsigned framebuffer) {
 	gglFlush(device);
 }
 
+void gfxGlForget(GfxDevice* device) {
+	struct GglDev* d = GGL(device);
+	if (d->passOpen) {
+		gglEndPass(device);
+	}
+	d->gl.BindVertexArray(d->vertexArray);
+	d->gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+	d->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+	static const GLenum stores[] = { GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS };
+	for (size_t i = 0; i < sizeof stores / sizeof *stores; ++i) {
+		d->gl.PixelStorei(stores[i], 0);
+	}
+	d->gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+	d->gl.PixelStorei(GL_PACK_ALIGNMENT, 1);
+	d->gl.Enable(GL_SCISSOR_TEST);
+	d->gl.Disable(GL_DITHER);
+	d->appliedValid = false;
+	d->usedProgram = 0;
+	gglBindingsForget(d);
+}
+
 int gfxGlVersion(GfxDevice* device, bool* es) {
 	struct GglDev* d = GGL(device);
 	if (es) {

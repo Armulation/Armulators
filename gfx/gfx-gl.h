@@ -55,6 +55,11 @@ void gfxGlWait(GfxDevice* device, void* fence);
 unsigned gfxGlTexture(GfxTexture* texture);
 void* gfxGlFence(GfxDevice* device);
 
+// Tells gfx that someone else changed the context's state since gfx last drew in it, such as a libretro
+// frontend drawing between frames in the same context. gfx sets the state it relies on again and stops
+// trusting what it remembered of GL's state. Call it between passes.
+void gfxGlForget(GfxDevice* device);
+
 // Returns the context's version (3.1 is 31) and sets es for GLES rather than desktop GL.
 int gfxGlVersion(GfxDevice* device, bool* es);
 // The number of driver debug messages so far that were errors. Tests fail on any.
