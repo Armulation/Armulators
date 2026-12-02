@@ -732,10 +732,15 @@ void gvkEndPass(GfxDevice* device) {
 	}
 }
 
+// The setters below keep the command buffer's bound value when it doesn't change, because renderers set
+// them for every batch.
 void gvkViewport(GfxDevice* device, float x, float y, float width, float height) {
 	struct VkDev* d = DEV(device);
-	d->viewport = (VkViewport) { x, y, width, height, 0.0f, 1.0f };
-	d->bound.viewport = false;
+	VkViewport const v = { x, y, width, height, 0.0f, 1.0f };
+	if (memcmp(&v, &d->viewport, sizeof v)) {
+		d->viewport = v;
+		d->bound.viewport = false;
+	}
 }
 
 void gvkScissor(GfxDevice* device, int x, int y, int width, int height) {
@@ -747,26 +752,35 @@ void gvkScissor(GfxDevice* device, int x, int y, int width, int height) {
 	if (y < 0) {
 		height += y, y = 0;
 	}
-	d->scissor = (VkRect2D) { { x, y }, { (uint32_t) (width > 0 ? width : 0), (uint32_t) (height > 0 ? height : 0) } };
-	d->bound.scissor = false;
+	VkRect2D const r = { { x, y }, { (uint32_t) (width > 0 ? width : 0), (uint32_t) (height > 0 ? height : 0) } };
+	if (memcmp(&r, &d->scissor, sizeof r)) {
+		d->scissor = r;
+		d->bound.scissor = false;
+	}
 }
 
 void gvkBlendColor(GfxDevice* device, const float color[4]) {
 	struct VkDev* d = DEV(device);
-	memcpy(d->blendColor, color, sizeof d->blendColor);
-	d->bound.blendColor = false;
+	if (memcmp(d->blendColor, color, sizeof d->blendColor)) {
+		memcpy(d->blendColor, color, sizeof d->blendColor);
+		d->bound.blendColor = false;
+	}
 }
 
 void gvkStencilReference(GfxDevice* device, int reference) {
 	struct VkDev* d = DEV(device);
-	d->stencilReference = (uint32_t) reference;
-	d->bound.stencilReference = false;
+	if (d->stencilReference != (uint32_t) reference) {
+		d->stencilReference = (uint32_t) reference;
+		d->bound.stencilReference = false;
+	}
 }
 
 void gvkDepthBias(GfxDevice* device, float constant, float slope) {
 	struct VkDev* d = DEV(device);
-	d->depthBias[0] = constant, d->depthBias[1] = slope;
-	d->bound.depthBias = false;
+	if (d->depthBias[0] != constant || d->depthBias[1] != slope) {
+		d->depthBias[0] = constant, d->depthBias[1] = slope;
+		d->bound.depthBias = false;
+	}
 }
 
 void gvkClearRect(GfxDevice* device, int target, int x, int y, int width, int height, const float value[4]) {
@@ -804,8 +818,10 @@ void gvkUse(GfxDevice* device, GfxProgram* program, const struct GfxState* state
 void gvkConstants(GfxDevice* device, const void* data, int size) {
 	struct VkDev* d = DEV(device);
 	size = size < 0 ? 0 : size > GFX_CONSTANTS_MAX ? GFX_CONSTANTS_MAX : size;
-	memcpy(d->constants, data, (size_t) size);
-	++d->constantsVersion;
+	if (memcmp(d->constants, data, (size_t) size)) {
+		memcpy(d->constants, data, (size_t) size);
+		++d->constantsVersion;
+	}
 }
 
 void gvkBindBuffer(GfxDevice* device, int binding, GfxRef ref, size_t size) {
@@ -814,8 +830,12 @@ void gvkBindBuffer(GfxDevice* device, int binding, GfxRef ref, size_t size) {
 		gfxFail(device, "binding %d of none", binding);
 		return;
 	}
-	d->slots[binding] = (struct Slot) { GFX_BIND_STORAGE, BUF(ref.buffer), ref.offset, size, NULL, { 0 } };
-	++d->slotsVersion;
+	struct Slot* s = &d->slots[binding];
+	// A buffer or texture is unbound when it's destroyed (forget, in memory.c).
+	if (s->type != GFX_BIND_STORAGE || s->buffer != BUF(ref.buffer) || s->offset != ref.offset || s->size != size || s->texture) {
+		*s = (struct Slot) { GFX_BIND_STORAGE, BUF(ref.buffer), ref.offset, size, NULL, { 0 } };
+		++d->slotsVersion;
+	}
 }
 
 static void bindTexture(GfxDevice* device, int binding, GfxTexture* texture, struct GfxSampler sampler, enum GfxBindingType type) {
@@ -826,8 +846,12 @@ static void bindTexture(GfxDevice* device, int binding, GfxTexture* texture, str
 		gfxFail(device, "a texture bound to binding %d it isn't for", binding);
 		return;
 	}
-	d->slots[binding] = (struct Slot) { type, NULL, 0, 0, t, sampler };
-	++d->slotsVersion;
+	struct Slot* s = &d->slots[binding];
+	if (s->type != type || s->texture != t || s->buffer || s->sampler.filter != sampler.filter || s->sampler.wrapU != sampler.wrapU ||
+	    s->sampler.wrapV != sampler.wrapV) {
+		*s = (struct Slot) { type, NULL, 0, 0, t, sampler };
+		++d->slotsVersion;
+	}
 }
 
 void gvkBindTexture(GfxDevice* device, int binding, GfxTexture* texture, struct GfxSampler sampler) {
@@ -971,6 +995,15 @@ static bool bindSet(struct VkDev* d, int point) {
 	return true;
 }
 
+// The parts of the dynamic state, as bits in bound.set.known (see setDynamic).
+enum {
+	DYNAMIC_CULL = 1, DYNAMIC_FRONT = 2, DYNAMIC_TOPOLOGY = 4, DYNAMIC_DEPTH_TEST = 8, DYNAMIC_DEPTH_WRITE = 16, DYNAMIC_DEPTH_COMPARE = 32,
+	DYNAMIC_STENCIL_TEST = 64, DYNAMIC_STENCIL_OP = 128, DYNAMIC_DEPTH_BIAS = 256, DYNAMIC_BLEND = 512, DYNAMIC_EQUATION = 1024, DYNAMIC_MASK = 2048,
+	DYNAMIC_STENCIL_READ = 4096, DYNAMIC_STENCIL_WRITE = 8192,
+	// The parts a pipeline made for a pass without color targets leaves out of its dynamic state.
+	DYNAMIC_COLORS = DYNAMIC_BLEND | DYNAMIC_EQUATION | DYNAMIC_MASK
+};
+
 // Binds the program's pipeline, bindings and constants for a draw (point 0) or a dispatch (1).
 static bool ready(struct VkDev* d, int point) {
 	struct VkProg* p = d->program;
@@ -983,6 +1016,11 @@ static bool ready(struct VkDev* d, int point) {
 		}
 		if (pipeline != d->bound.pipeline[point]) {
 			d->vk.CmdBindPipeline(cb, point ? VK_PIPELINE_BIND_POINT_COMPUTE : VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			// Pipelines for a pass without color targets have no blend state, dynamic or not, so the
+			// blend state set earlier no longer holds on the command buffer.
+			if (!point && d->pass.layout.colors[0] == GFX_FORMAT_NONE) {
+				d->bound.set.known &= ~(uint32_t) DYNAMIC_COLORS;
+			}
 		}
 		d->bound.pipeline[point] = pipeline, d->bound.stateVersion[point] = d->stateVersion;
 	}
@@ -1001,47 +1039,105 @@ static bool ready(struct VkDev* d, int point) {
 	return true;
 }
 
+// Returns whether the command buffer's dynamic state for bit already holds value, and records that it
+// does from now on.
+static bool same(struct VkDev* d, uint32_t bit, uint32_t* was, uint32_t value) {
+	if ((d->bound.set.known & bit) && *was == value) {
+		return true;
+	}
+	d->bound.set.known |= bit, *was = value;
+	return false;
+}
+static bool sameWords(struct VkDev* d, uint32_t bit, uint32_t* was, const uint32_t* value, size_t count) {
+	if ((d->bound.set.known & bit) && !memcmp(was, value, count * sizeof *value)) {
+		return true;
+	}
+	d->bound.set.known |= bit;
+	memcpy(was, value, count * sizeof *value);
+	return false;
+}
+
 // Sets the parts of the state the pipeline leaves to the command buffer: the stencil masks, and with
 // dynamic state also the tests, cull, topology, depth bias and blend (for this pass's depth and colors).
+// Only what differs from the command buffer's current values is set, so the driver re-emits less with
+// each draw.
 static void setDynamic(struct VkDev* d) {
 	VkCommandBuffer const cb = d->cb;
 	struct GfxState const* s = &d->state;
 	bool const depth = d->pass.layout.depth != GFX_FORMAT_NONE && s->depthTest;
 	bool const stencil = d->pass.layout.depth == GFX_FORMAT_DEPTH_STENCIL && s->stencil;
 	if (d->dynamicState) {
-		d->vk.CmdSetCullMode(cb, s->cull);
-		d->vk.CmdSetFrontFace(cb, s->clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
-		d->vk.CmdSetPrimitiveTopology(cb, gvkTopology(s->topology));
-		d->vk.CmdSetDepthTestEnable(cb, depth);
-		d->vk.CmdSetDepthWriteEnable(cb, depth && s->depthWrite);
-		d->vk.CmdSetDepthCompareOp(cb, s->depthCompare);
-		d->vk.CmdSetStencilTestEnable(cb, stencil);
-		d->vk.CmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s->stencilFail, s->stencilPass, s->stencilDepthFail, s->stencilCompare);
-		// Bind the vertex buffer again with the state's stride.
-		d->bound.vertices = false;
+		if (!same(d, DYNAMIC_CULL, &d->bound.set.cull, (uint32_t) s->cull)) {
+			d->vk.CmdSetCullMode(cb, s->cull);
+		}
+		VkFrontFace const front = s->clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+		if (!same(d, DYNAMIC_FRONT, &d->bound.set.front, (uint32_t) front)) {
+			d->vk.CmdSetFrontFace(cb, front);
+		}
+		VkPrimitiveTopology const topology = gvkTopology(s->topology);
+		if (!same(d, DYNAMIC_TOPOLOGY, &d->bound.set.topology, (uint32_t) topology)) {
+			d->vk.CmdSetPrimitiveTopology(cb, topology);
+		}
+		if (!same(d, DYNAMIC_DEPTH_TEST, &d->bound.set.depthTest, depth)) {
+			d->vk.CmdSetDepthTestEnable(cb, depth);
+		}
+		if (!same(d, DYNAMIC_DEPTH_WRITE, &d->bound.set.depthWrite, depth && s->depthWrite)) {
+			d->vk.CmdSetDepthWriteEnable(cb, depth && s->depthWrite);
+		}
+		if (!same(d, DYNAMIC_DEPTH_COMPARE, &d->bound.set.depthCompare, (uint32_t) s->depthCompare)) {
+			d->vk.CmdSetDepthCompareOp(cb, s->depthCompare);
+		}
+		if (!same(d, DYNAMIC_STENCIL_TEST, &d->bound.set.stencilTest, stencil)) {
+			d->vk.CmdSetStencilTestEnable(cb, stencil);
+		}
+		uint32_t const ops[4] = { s->stencilFail, s->stencilPass, s->stencilDepthFail, s->stencilCompare };
+		if (!sameWords(d, DYNAMIC_STENCIL_OP, d->bound.set.stencilOp, ops, 4)) {
+			d->vk.CmdSetStencilOp(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s->stencilFail, s->stencilPass, s->stencilDepthFail, s->stencilCompare);
+		}
+		// Bind the vertex buffer again if the state's stride is different.
+		if (d->bound.stride != (VkDeviceSize) s->stride) {
+			d->bound.vertices = false;
+		}
 	}
-	if (d->dynamicState2) {
+	if (d->dynamicState2 && !same(d, DYNAMIC_DEPTH_BIAS, &d->bound.set.depthBias, s->depthBias)) {
 		d->vk.CmdSetDepthBiasEnable(cb, s->depthBias);
 	}
 	if (d->dynamicBlend) {
+		uint32_t n = 0;
+		while (n < GFX_TARGETS_MAX && d->pass.layout.colors[n] != GFX_FORMAT_NONE) {
+			++n;
+		}
+		// Blend state is the same for every target, and what's recorded holds for as many targets as the
+		// pass has.
+		if (n && d->bound.set.colors != n) {
+			d->bound.set.known &= ~(uint32_t) DYNAMIC_COLORS;
+			d->bound.set.colors = n;
+		}
+		uint32_t const equation[6] = { s->colorSrc, s->colorDst, s->colorOp, s->alphaSrc, s->alphaDst, s->alphaOp };
 		VkBool32 enables[GFX_TARGETS_MAX];
 		VkColorBlendEquationEXT equations[GFX_TARGETS_MAX];
 		VkColorComponentFlags masks[GFX_TARGETS_MAX];
-		uint32_t n = 0;
-		while (n < GFX_TARGETS_MAX && d->pass.layout.colors[n] != GFX_FORMAT_NONE) {
-			enables[n] = s->blend;
-			equations[n] = (VkColorBlendEquationEXT) { s->colorSrc, s->colorDst, s->colorOp, s->alphaSrc, s->alphaDst, s->alphaOp };
-			masks[n] = 15u & ~(unsigned) s->noWrite;
-			++n;
+		for (uint32_t i = 0; i < n; ++i) {
+			enables[i] = s->blend;
+			equations[i] = (VkColorBlendEquationEXT) { s->colorSrc, s->colorDst, s->colorOp, s->alphaSrc, s->alphaDst, s->alphaOp };
+			masks[i] = 15u & ~(unsigned) s->noWrite;
 		}
-		if (n) {
+		if (n && !same(d, DYNAMIC_BLEND, &d->bound.set.blend, s->blend)) {
 			d->vk.CmdSetColorBlendEnableEXT(cb, 0, n, enables);
+		}
+		if (n && !sameWords(d, DYNAMIC_EQUATION, d->bound.set.equation, equation, 6)) {
 			d->vk.CmdSetColorBlendEquationEXT(cb, 0, n, equations);
+		}
+		if (n && !same(d, DYNAMIC_MASK, &d->bound.set.mask, masks[0])) {
 			d->vk.CmdSetColorWriteMaskEXT(cb, 0, n, masks);
 		}
 	}
-	d->vk.CmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s->stencilRead);
-	d->vk.CmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s->stencilWrite);
+	if (!same(d, DYNAMIC_STENCIL_READ, &d->bound.set.stencilRead, s->stencilRead)) {
+		d->vk.CmdSetStencilCompareMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s->stencilRead);
+	}
+	if (!same(d, DYNAMIC_STENCIL_WRITE, &d->bound.set.stencilWrite, s->stencilWrite)) {
+		d->vk.CmdSetStencilWriteMask(cb, VK_STENCIL_FACE_FRONT_AND_BACK, s->stencilWrite);
+	}
 	d->bound.dynamic = true;
 }
 
@@ -1140,6 +1236,7 @@ static bool drawReady(struct VkDev* d) {
 		VkDeviceSize const offset = d->vertices.offset, stride = d->state.stride;
 		if (d->dynamicState) {
 			d->vk.CmdBindVertexBuffers2(cb, 0, 1, &b->buffer, &offset, NULL, &stride);
+			d->bound.stride = stride;
 		} else {
 			d->vk.CmdBindVertexBuffers(cb, 0, 1, &b->buffer, &offset);
 		}

@@ -397,6 +397,15 @@ struct VkDev {
 		// Whether the dynamic parts of the state (extended dynamic state and the stencil masks) have been
 		// set for this pass.
 		bool dynamic;
+		// What the command buffer's dynamic state was last set to. known has a DYNAMIC_ bit for each part
+		// that's been set, and setDynamic only sets what differs. stride is the stride the vertex buffer
+		// was bound with.
+		struct {
+			uint32_t known;
+			uint32_t cull, front, topology, depthTest, depthWrite, depthCompare, stencilTest, stencilOp[4], depthBias;
+			uint32_t colors, blend, equation[6], mask, stencilRead, stencilWrite;
+		} set;
+		VkDeviceSize stride;
 		// With push descriptors, what each binding was last pushed with, for the program layout in
 		// pushedLayout (VK_NULL_HANDLE if not known). A draw pushes only the bindings that changed and the
 		// others keep theirs. This is forgotten when a texture or buffer is destroyed, because its handle
