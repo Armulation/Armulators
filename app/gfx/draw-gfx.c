@@ -27,6 +27,7 @@
 #include "effect.vert.h"
 #include "picture.frag.h"
 #include "sgsr.frag.h"
+#include "half_sgsr.frag.h"
 #include "picture.vert.h"
 
 enum { BATCH_VERTICES = 65535 };
@@ -178,9 +179,11 @@ bool drawGfxStart(bool gl) {
 	                                                                         .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
 	                                                                         .specs = 1, .name = "the picture" });
 	// SGSR's texture gathers need Vulkan, GL 4.0 or GLES 3.1. If the context can't link it, the SGSR
-	// filter falls back to Smooth.
+	// filter falls back to Smooth. It uses fp16 when the GPU has 16-bit arithmetic, which is much faster
+	// on Turnip.
 	if (V.pictureProgram) {
-		V.sgsrProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(picture_vert), .fragment = GFX_CODE(sgsr_frag),
+		struct GfxCode const sgsr = gfxCaps(V.device)->smallMath ? (struct GfxCode) GFX_CODE(half_sgsr_frag) : (struct GfxCode) GFX_CODE(sgsr_frag);
+		V.sgsrProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(picture_vert), .fragment = sgsr,
 		                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
 		                                                                      .name = "the SGSR filter" });
 	}

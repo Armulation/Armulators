@@ -159,6 +159,8 @@ function(armulators_app TARGET)
 		target_link_libraries(${TARGET} armulators-gfx)
 		armulators_spirv(${TARGET} ${app}/gfx/draw.vert ${app}/gfx/draw.frag ${app}/gfx/picture.vert ${app}/gfx/picture.frag
 			${app}/gfx/effect.vert ${app}/gfx/sgsr.frag)
+		# The SGSR filter is also built in fp16, for Vulkan when the GPU has 16-bit arithmetic.
+		armulators_spirv(${TARGET} ${app}/gfx/sgsr.frag DEFINES HALF PREFIX half_ VULKAN 1.1)
 		set_target_properties(${TARGET} PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endfunction()
