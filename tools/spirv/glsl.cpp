@@ -83,13 +83,18 @@ std::string translate(const uint32_t* words, size_t count, bool es, bool newer, 
 		char const kind = type.basetype == SPIRType::Boolean ? 'b' : type.basetype == SPIRType::Int ? 'i' : type.basetype == SPIRType::Float ? 'f' : 'u';
 		add("c" + std::to_string(c.constant_id) + kind);
 	}
+	// Stage inputs and outputs also lose their location, at either version. A program's stages are compiled
+	// at the newer of their two versions, and a 3.00 stage's outputs, which have no location, wouldn't
+	// match a 3.10 stage's inputs that do.
 	if (stage == spv::ExecutionModelVertex) {
 		for (const Resource& r : resources.stage_outputs) {
 			glsl.set_name(r.id, "gfx_io" + std::to_string(glsl.get_decoration(r.id, spv::DecorationLocation)));
+			glsl.unset_decoration(r.id, spv::DecorationLocation);
 		}
 	} else if (stage == spv::ExecutionModelFragment) {
 		for (const Resource& r : resources.stage_inputs) {
 			glsl.set_name(r.id, "gfx_io" + std::to_string(glsl.get_decoration(r.id, spv::DecorationLocation)));
+			glsl.unset_decoration(r.id, spv::DecorationLocation);
 		}
 	}
 	CompilerGLSL::Options options;

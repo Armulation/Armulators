@@ -25,6 +25,7 @@
 #include "fill.comp.h"
 #include "small.comp.h"
 #include "half.comp.h"
+#include "gather.frag.h"
 #include "screen.vert.h"
 #include "textured.frag.h"
 
@@ -488,6 +489,35 @@ static void drawTextured(GfxDevice* d, struct Programs* p, GfxTexture* t, uint32
 	white[0] = white[1] = white[2] = white[3] = 1.0f;
 	gfxBindBuffer(d, 1, tint, 16);
 	gfxDraw(d, 3, 0);
+}
+
+// A program whose fragment stage needs a newer GLSL than its vertex stage, for a gather. It must draw, and
+// on GL it's linked at the newer version.
+static void testGather(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	(void) p;
+	GfxProgram* gather = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(screen_vert), .fragment = GFX_CODE(gather_frag),
+	                                                                     .bindings = { [0] = GFX_BIND_TEXTURE }, .name = "gather" });
+	CHECK(gather, "no gather program: %s", gfxError(d));
+	if (!gather) {
+		return;
+	}
+	GfxTexture* out = target(d, 8, 8, GFX_FORMAT_RGBA8);
+	GfxTexture* t = gfxCreateTexture(d, &(struct GfxTextureInfo) { 2, 2, GFX_FORMAT_RGBA8, GFX_TEXTURE_SAMPLED, 1 });
+	static const uint8_t texels[2][2][4] = { { { 10, 0, 0, 255 }, { 20, 0, 0, 255 } }, { { 30, 0, 0, 255 }, { 40, 0, 0, 255 } } };
+	gfxUploadTexture(d, t, 0, 0, 2, 2, texels, 0);
+	beginCleared(d, out, 0, 0, 0, 0);
+	struct GfxState s = { 0 };
+	gfxUse(d, gather, &s);
+	gfxBindTexture(d, 0, t, (struct GfxSampler) { 0 });
+	gfxDraw(d, 3, 0);
+	gfxEndPass(d);
+	const uint8_t* px = readAll(d, r, out, 8, 8);
+	CHECK(px, "no readback");
+	// Gather's order, around texel 0,0: below-left, below-right, right, then 0,0 itself.
+	CHECK(px && pixel(px, 8, 3, 3) == 0x1e28140au, "gathered 0x%08x, not 0x1e28140a", px ? pixel(px, 8, 3, 3) : 0);
+	gfxDestroyTexture(d, t);
+	gfxDestroyTexture(d, out);
+	gfxDestroyProgram(d, gather);
 }
 
 static void testTextures(GfxDevice* d, struct Programs* p, GfxReadback* r) {
@@ -987,7 +1017,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
-			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testClearRect, testCopies,
+			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
 			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
@@ -1076,9 +1106,12 @@ static void runGl(const char* name, bool es) {
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);
 			}
-			// Compute needs GLES 3.1 or GL 4.3.
+			// Compute needs GLES 3.1 or GL 4.3, and texture gathers need GLES 3.1 or GL 4.0.
 			if (version >= (contextEs ? 31 : 43)) {
 				testCompute(d, &p, r);
+			}
+			if (version >= (contextEs ? 31 : 40)) {
+				testGather(d, &p, r);
 			}
 			testGlWrap(d, &p, r);
 		} else {
