@@ -82,6 +82,11 @@ struct GfxCaps {
 	// The backend is GL. GL drivers spend more CPU time on each draw than Vulkan drivers do, so a renderer
 	// may want to trade fewer draws for more GPU work.
 	bool gl;
+	// Programs can read and write storage buffers a byte or a halfword at a time, and each store leaves
+	// its neighbours alone. This is Vulkan's 8- and 16-bit storage (uint8_t and uint16_t in buffers, with
+	// GL_EXT_shader_8bit_storage and _16bit_storage). Vulkan only, because SPIR-V that uses them has no
+	// GLSL for GL.
+	bool smallStorage;
 };
 
 // GPU memory in bytes, for a renderer to choose its resolution and cache sizes by. used is what the

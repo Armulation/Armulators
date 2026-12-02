@@ -7,7 +7,7 @@ target_compile_options(gfx-test PRIVATE -Wall -Wextra)
 target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../libretro)
 target_link_libraries(gfx-test armulators-gfx ${CMAKE_DL_LIBS})
 armulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp
-	shaders/fetch.frag)
+	shaders/fetch.frag shaders/small.comp)
 add_test(NAME gfx COMMAND gfx-test)
 # Test the GL backend too where there's EGL. That's Mesa's, with no window, and llvmpipe if there's no GPU.
 find_path(EGL_INCLUDE_DIR EGL/egl.h)

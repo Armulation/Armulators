@@ -1,0 +1,20 @@
+#version 450
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_16bit_storage : require
+// Neighbouring invocations store bytes and halfwords into the same words (8- and 16-bit storage), and they
+// mustn't disturb one another. Byte i of the buffer gets i * 7 + 1, halfword 128 + i gets i * 257 ^ 0x1234,
+// and halfword 384 + i gets the byte at 1280 + i plus one.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Bytes {
+	uint8_t bytes[];
+};
+layout(set = 0, binding = 0) buffer Halves {
+	uint16_t halves[];
+};
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	bytes[i] = uint8_t(i * 7u + 1u);
+	halves[128u + i] = uint16_t((i * 257u) ^ 0x1234u);
+	halves[384u + i] = uint16_t(uint(bytes[1280u + i]) + 1u);
+}
