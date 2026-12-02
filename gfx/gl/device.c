@@ -225,32 +225,30 @@ static void destroy(GfxDevice* device) {
 
 // ---- The window
 
-GfxTexture* gfxGlScreen(GfxDevice* device, int width, int height) {
+GfxTexture* gfxGlScreen(GfxDevice* device, unsigned framebuffer, int width, int height) {
 	struct GglDev* d = GGL(device);
-	if (d->screen && (d->screen->width != width || d->screen->height != height)) {
-		gglDestroyTexture(device, (GfxTexture*) d->screen);
-		d->screen = NULL;
+	struct GglTex* t = d->screen;
+	if (t && (t->name != framebuffer || t->width != width || t->height != height)) {
+		gglDestroyTexture(device, (GfxTexture*) t);
+		d->screen = t = NULL;
 	}
-	if (!d->screen && width > 0 && height > 0) {
-		d->screen = GGL_TEX(gglCreateTexture(device, &(struct GfxTextureInfo) { width, height, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED, 1 }));
+	if (!t && width > 0 && height > 0) {
+		if (!(t = calloc(1, sizeof *t))) {
+			gfxFail(device, "out of memory");
+			return NULL;
+		}
+		t->name = framebuffer, t->width = width, t->height = height, t->format = GFX_FORMAT_RGBA8, t->samples = 1;
+		t->usage = GFX_TEXTURE_TARGET, t->wrapped = t->given = t->bottomUp = true;
+		GGL_LINK(d->textures, t);
+		d->screen = t;
 	}
-	return (GfxTexture*) d->screen;
+	return (GfxTexture*) t;
 }
 
-void gfxGlPresent(GfxDevice* device, unsigned framebuffer) {
+void gfxGlPresent(GfxDevice* device) {
 	struct GglDev* d = GGL(device);
 	if (d->passOpen) {
 		gglEndPass(device);
-	}
-	struct GglTex* t = d->screen;
-	if (t) {
-		d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, gglTextureFramebuffer(d, t));
-		d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-		d->gl.Disable(GL_SCISSOR_TEST);
-		// Its row 0 goes at the top, which is the framebuffer's last row.
-		d->gl.BlitFramebuffer(0, 0, t->width, t->height, 0, t->height, t->width, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-		d->gl.Enable(GL_SCISSOR_TEST);
-		d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
 	gglFlush(device);
 }

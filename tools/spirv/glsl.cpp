@@ -13,7 +13,11 @@
 // binding in the source, since the versions that have them support it. Between stages, GLSL ES 3.00
 // matches by name what Vulkan matches by location, so each one is named gfx_io plus its location.
 // Clip-space depth runs from -1 to 1 as GL has it, and rows are ordered as on Vulkan, with row 0 the
-// picture's first. gfx's GL backend keeps that order by drawing the window upside down. A subpassInput
+// picture's first. A framebuffer GL shows bottom row first (the window's, or a libretro frontend's) is
+// drawn into upside down, so the picture comes out the right way up. The backend sets the uniform
+// gfx_flip for each pass to (0, 1) for a target of gfx's own and to (height, -1) for one shown bottom
+// row first. A vertex shader's y is multiplied by gfx_flip.y. A fragment shader that reads gl_FragCoord
+// reads gfx_FragCoord instead, whose y counts from the picture's first row either way. A subpassInput
 // (gfx's GFX_BIND_TARGET) reads the color output at its input_attachment_index's location through
 // EXT_shader_framebuffer_fetch, which the source then needs.
 //
@@ -28,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 
 using namespace spirv_cross;
@@ -40,6 +45,43 @@ char* copy(const std::string& s) {
 		std::memcpy(c, s.c_str(), s.size() + 1);
 	}
 	return c;
+}
+
+// Replaces every from in source with to.
+void replaceAll(std::string& source, const std::string& from, const std::string& to) {
+	for (size_t at = source.find(from); at != std::string::npos; at = source.find(from, at + to.size())) {
+		source.replace(at, from.size(), to);
+	}
+}
+
+// Inserts declarations after the source's leading lines that start with '#' (its version and extensions).
+void declare(std::string& source, const std::string& declarations) {
+	size_t at = 0;
+	while (at < source.size() && source[at] == '#') {
+		size_t const end = source.find('\n', at);
+		at = end == std::string::npos ? source.size() : end + 1;
+	}
+	source.insert(at, declarations);
+}
+
+// Applies gfx_flip for a framebuffer GL shows bottom row first. In a vertex shader it turns y over where
+// SPIRV-Cross's flip_vert_y wrote it, and in a fragment shader it makes gl_FragCoord's y count from the
+// picture's first row. gfx_flip is highp in both stages because a uniform both use must be declared the
+// same way in each.
+void flip(std::string& source, spv::ExecutionModel stage) {
+	if (stage == spv::ExecutionModelVertex) {
+		replaceAll(source, "gl_Position.y = -gl_Position.y;", "gl_Position.y *= gfx_flip.y;");
+		declare(source, "uniform highp vec2 gfx_flip;\n");
+	} else if (stage == spv::ExecutionModelFragment && source.find("gl_FragCoord") != std::string::npos) {
+		replaceAll(source, "gl_FragCoord", "gfx_FragCoord");
+		std::string const main = "void main()\n{\n";
+		size_t const at = source.find(main);
+		if (at == std::string::npos) {
+			throw std::runtime_error("no main() to set gfx_FragCoord in");
+		}
+		source.insert(at + main.size(), "    gfx_FragCoord = vec4(gl_FragCoord.x, gfx_flip.x + gfx_flip.y * gl_FragCoord.y, gl_FragCoord.zw);\n");
+		declare(source, "uniform highp vec2 gfx_flip;\nhighp vec4 gfx_FragCoord;\n");
+	}
 }
 
 // Returns the source for one dialect, and fills in layout when it's given.
@@ -103,11 +145,13 @@ std::string translate(const uint32_t* words, size_t count, bool es, bool newer, 
 	options.enable_420pack_extension = false;
 	options.emit_push_constant_as_uniform_buffer = true;
 	options.vertex.fixup_clipspace = true;
-	options.vertex.flip_vert_y = false;
+	// flip() makes this use gfx_flip.
+	options.vertex.flip_vert_y = true;
 	options.fragment.default_float_precision = CompilerGLSL::Options::Highp;
 	options.fragment.default_int_precision = CompilerGLSL::Options::Highp;
 	glsl.set_common_options(options);
 	std::string source = glsl.compile();
+	flip(source, stage);
 	if (layout) {
 		*layout = items;
 	}

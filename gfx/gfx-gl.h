@@ -9,8 +9,9 @@
 // armulators_spirv generates alongside each shader's SPIR-V (GFX_CODE).
 //
 // gfx textures keep Vulkan's row order on GL too: row 0 is a picture's first row, at the top of what's
-// drawn. GL shows a framebuffer's row 0 at the bottom, so the window is drawn into a gfx texture
-// (gfxGlScreen) and flipped the right way up as it goes to the context's framebuffer (gfxGlPresent).
+// drawn. GL shows a framebuffer's row 0 at the bottom, so a pass into one (the window or a libretro
+// frontend's, through gfxGlScreen or gfxGlWrapTarget) draws upside down. The picture then comes out the
+// right way up with no copy, and shaders see the same rows and gl_FragCoord either way.
 
 #pragma once
 
@@ -32,18 +33,27 @@ struct GfxGlOptions {
 
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize);
 
-// Returns this frame's window to draw into, width by height. It's a target of the device's own (RGBA8),
-// made again when the size changes. gfxGlPresent draws it upside down into framebuffer (0 for the
-// window's, or a libretro frontend's current one), the way GL lays out a framebuffer, and flushes. Then
-// the caller swaps.
-GfxTexture* gfxGlScreen(GfxDevice* device, int width, int height);
-void gfxGlPresent(GfxDevice* device, unsigned framebuffer);
+// Returns one of the context's framebuffers to draw into, width by height from its bottom left: 0 for the
+// window's, or a libretro frontend's current one (assumed to be RGBA8). It's drawn upside down, to match
+// how GL shows it. A pass into it has it as its only target, with no depth. It can be drawn, cleared,
+// copied and blitted into, but not sampled, uploaded to or read. The device keeps it and makes it again
+// when the framebuffer or size changes. gfxGlPresent ends the pass and flushes, which ends gfx's turn,
+// and then the caller swaps.
+GfxTexture* gfxGlScreen(GfxDevice* device, unsigned framebuffer, int width, int height);
+void gfxGlPresent(GfxDevice* device);
 
 // Wraps a texture from another context that shares the device's objects, such as a libretro core's
 // context that drew into it. It's width by height in format and is sampled as it is. gfx never deletes
 // it, and gfxDestroyTexture only lets go of it. Its rows are in the order the other context drew them,
 // so a GL core's bottom row comes first.
 GfxTexture* gfxGlWrap(GfxDevice* device, unsigned texture, int width, int height, enum GfxFormat format);
+// Wraps a texture or renderbuffer from another context that shares the device's objects, to draw into.
+// It's for a renderer on a context of its own drawing into a libretro frontend's framebuffer: the
+// framebuffer itself isn't shared, but its color attachment is. It's width by height from its first row,
+// RGBA8. With bottomFirst it's drawn upside down, as GL shows a framebuffer (like gfxGlScreen). It can be
+// drawn, cleared, copied and blitted into, and gfx never deletes it. Wrap it again each frame, because a
+// name the other context deleted and made again would be a different texture.
+GfxTexture* gfxGlWrapTarget(GfxDevice* device, unsigned name, bool renderbuffer, int width, int height, bool bottomFirst);
 // Makes the device's next commands wait on the GPU for a fence (a GLsync) that another sharing context
 // set after drawing what they use. The fence is deleted.
 void gfxGlWait(GfxDevice* device, void* fence);

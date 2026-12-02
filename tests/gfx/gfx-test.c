@@ -20,6 +20,7 @@
 #endif
 
 #include "color.frag.h"
+#include "coord.frag.h"
 #include "color.vert.h"
 #include "fetch.frag.h"
 #include "fill.comp.h"
@@ -1076,6 +1077,74 @@ static void testGlWrap(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	deleteTextures(1, &name);
 }
 
+// Targets that GL shows bottom row first, which gfx draws upside down. One is a framebuffer of the
+// context's (gfxGlScreen, like a window's or a libretro frontend's). The other is a texture to draw into
+// (gfxGlWrapTarget, like the attachment of a frontend's framebuffer). Each must hold what one of gfx's
+// own targets does, turned over: the triangle, its gl_FragCoord and position, the scissor and a
+// rectangle's clear. A copy into one is checked too.
+static void testGlBottomUp(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	enum { S = 8 };
+	void (*genFramebuffers)(int, unsigned*) = glFunction("glGenFramebuffers");
+	void (*bindFramebuffer)(unsigned, unsigned) = glFunction("glBindFramebuffer");
+	void (*framebufferTexture2D)(unsigned, unsigned, unsigned, unsigned, int) = glFunction("glFramebufferTexture2D");
+	void (*deleteFramebuffers)(int, const unsigned*) = glFunction("glDeleteFramebuffers");
+	CHECK(genFramebuffers && bindFramebuffer && framebufferTexture2D && deleteFramebuffers, "no GL functions");
+	(void) p;
+	GfxProgram* coord = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(screen_vert), .fragment = GFX_CODE(coord_frag), .name = "coord" });
+	GfxTexture *mine = target(d, S, S, GFX_FORMAT_RGBA8), *under = target(d, S, S, GFX_FORMAT_RGBA8), *behind = target(d, S, S, GFX_FORMAT_RGBA8);
+	CHECK(coord && mine && under && behind, "no program or texture: %s", gfxError(d));
+	// GL's own framebuffer, like a frontend's. Afterwards gfx is told to forget what it had bound.
+	unsigned framebuffer = 0;
+	genFramebuffers(1, &framebuffer);
+	bindFramebuffer(0x8D40, framebuffer);
+	framebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, gfxGlTexture(behind), 0);
+	gfxGlForget(d);
+	GfxTexture* wrapped = gfxGlWrapTarget(d, gfxGlTexture(under), false, S, S, true);
+	GfxTexture* screen = gfxGlScreen(d, framebuffer, S, S);
+	CHECK(wrapped && screen, "no target: %s", gfxError(d));
+	GfxTexture* const into[3] = { mine, wrapped, screen };
+	static const float white[4] = { 1, 1, 1, 1 };
+	for (int i = 0; i < 3; ++i) {
+		beginCleared(d, into[i], 0, 0, 0, 1);
+		gfxUse(d, coord, &(struct GfxState) { 0 });
+		gfxScissor(d, 0, 0, S, S / 2);
+		gfxDraw(d, 3, 0);
+		gfxClearRect(d, 0, S - 2, S - 2, 2, 2, white);
+		gfxEndPass(d);
+	}
+	uint8_t drawn[S * S * 4], turned[2][S * S * 4];
+	const uint8_t* px = readAll(d, r, mine, S, S);
+	CHECK(px, "no readback");
+	memcpy(drawn, px, sizeof drawn);
+	CHECK((pixel(drawn, S, 3, 2) & 0xFFFF00FFu) == 0x302000FFu, "gl_FragCoord (3, 2) drawn as %08x", pixel(drawn, S, 3, 2));
+	CHECK(pixel(drawn, S, 3, 6) == 0x000000FFu && pixel(drawn, S, 7, 7) == 0xFFFFFFFFu, "scissor or clear: %08x %08x", pixel(drawn, S, 3, 6), pixel(drawn, S, 7, 7));
+	CHECK((pixel(drawn, S, 0, 0) >> 8 & 255) < (pixel(drawn, S, 0, 3) >> 8 & 255), "position's y doesn't grow down");
+	for (int k = 0; k < 2; ++k) {
+		px = readAll(d, r, k ? behind : under, S, S);
+		CHECK(px, "no readback");
+		memcpy(turned[k], px, sizeof turned[k]);
+	}
+	for (int y = 0; y < S; ++y) {
+		for (int x = 0; x < S; ++x) {
+			uint32_t const want = pixel(drawn, S, x, y);
+			CHECK(pixel(turned[0], S, x, S - 1 - y) == want, "the wrapped target's (%d, %d) is %08x, not %08x", x, S - 1 - y, pixel(turned[0], S, x, S - 1 - y), want);
+			CHECK(pixel(turned[1], S, x, S - 1 - y) == want, "the framebuffer's (%d, %d) is %08x, not %08x", x, S - 1 - y, pixel(turned[1], S, x, S - 1 - y), want);
+		}
+	}
+	// A copy into one is turned over too.
+	gfxCopyTexture(d, wrapped, 0, 0, mine, 0, 0, S, S);
+	px = readAll(d, r, under, S, S);
+	CHECK(px && pixel(px, S, 7, 0) == 0xFFFFFFFFu && pixel(px, S, 3, 5) == pixel(drawn, S, 3, 2), "copied turned over: %08x %08x", px ? pixel(px, S, 7, 0) : 0,
+	      px ? pixel(px, S, 3, 5) : 0);
+	gfxDestroyTexture(d, wrapped);
+	gfxDestroyTexture(d, screen);
+	deleteFramebuffers(1, &framebuffer);
+	gfxDestroyTexture(d, mine);
+	gfxDestroyTexture(d, under);
+	gfxDestroyTexture(d, behind);
+	gfxDestroyProgram(d, coord);
+}
+
 static void runGl(const char* name, bool es) {
 	config = name;
 	EGLDisplay const display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
@@ -1114,6 +1183,7 @@ static void runGl(const char* name, bool es) {
 				testGather(d, &p, r);
 			}
 			testGlWrap(d, &p, r);
+			testGlBottomUp(d, &p, r);
 		} else {
 			fprintf(stderr, "[%s] no programs: %s\n", config, gfxError(d));
 			++failures;

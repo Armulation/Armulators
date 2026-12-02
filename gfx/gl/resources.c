@@ -322,7 +322,12 @@ static GLenum attachmentOf(enum GfxFormat format) {
 }
 
 // Returns a framebuffer with only this texture attached, bound for reading. It's made the first time.
+// A texture that's a whole given framebuffer uses that framebuffer itself.
 GLuint gglTextureFramebuffer(struct GglDev* d, struct GglTex* t) {
+	if (t->given) {
+		d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, t->name);
+		return t->name;
+	}
 	if (!t->framebuffer) {
 		d->gl.GenFramebuffers(1, &t->framebuffer);
 		d->gl.BindFramebuffer(GL_READ_FRAMEBUFFER, t->framebuffer);
@@ -451,8 +456,12 @@ void gglTextureFree(struct GglDev* d, struct GglTex* t) {
 		d->gl.DeleteFramebuffers(1, &t->framebuffer);
 	}
 	int const bytes = gfxFormatBytes(t->format) ? gfxFormatBytes(t->format) : 4;
-	if (t->renderbuffer) {
-		d->gl.DeleteRenderbuffers(1, &t->renderbuffer);
+	if (t->given) {
+		// The context's own framebuffer, so gfx has nothing to delete.
+	} else if (t->renderbuffer) {
+		if (!t->wrapped) {
+			d->gl.DeleteRenderbuffers(1, &t->renderbuffer);
+		}
 	} else {
 		// Forgotten even when wrapped, because GL may give the name to another texture once its owner
 		// deletes it.
@@ -478,6 +487,25 @@ GfxTexture* gfxGlWrap(GfxDevice* device, unsigned texture, int width, int height
 	}
 	t->name = texture, t->width = width, t->height = height, t->format = format, t->samples = 1;
 	t->usage = GFX_TEXTURE_SAMPLED, t->wrapped = true;
+	GGL_LINK(d->textures, t);
+	return (GfxTexture*) t;
+}
+
+GfxTexture* gfxGlWrapTarget(GfxDevice* device, unsigned name, bool renderbuffer, int width, int height, bool bottomFirst) {
+	struct GglDev* d = GGL(device);
+	struct GglTex* t = calloc(1, sizeof *t);
+	if (!t || !name || width < 1 || height < 1) {
+		free(t);
+		gfxFail(device, !t ? "out of memory" : "no texture or renderbuffer to draw into");
+		return NULL;
+	}
+	if (renderbuffer) {
+		t->renderbuffer = name;
+	} else {
+		t->name = name;
+	}
+	t->width = width, t->height = height, t->format = GFX_FORMAT_RGBA8, t->samples = 1;
+	t->usage = GFX_TEXTURE_TARGET, t->wrapped = true, t->bottomUp = bottomFirst;
 	GGL_LINK(d->textures, t);
 	return (GfxTexture*) t;
 }
@@ -514,6 +542,10 @@ void gglDestroyTexture(GfxDevice* device, GfxTexture* texture) {
 static bool colorRect(GfxDevice* device, struct GglTex* t, int x, int y, int width, int height) {
 	if (!gfxFormatBytes(t->format) || t->renderbuffer || (t->usage & GFX_TEXTURE_TRANSIENT)) {
 		gfxFail(device, "only a color texture's pixels are uploaded, copied or read (one sample, not transient)");
+		return false;
+	}
+	if (t->bottomUp) {
+		gfxFail(device, "a target GL shows bottom row first (gfxGlScreen, gfxGlWrapTarget) is drawn, copied and blitted into, not uploaded or read");
 		return false;
 	}
 	if (x < 0 || y < 0 || width < 1 || height < 1 || x + width > t->width || y + height > t->height) {
@@ -571,12 +603,16 @@ static void blit(struct GglDev* d, struct GglTex* to, const int toRect[4], struc
 	                        : to->format == GFX_FORMAT_DEPTH        ? GL_DEPTH_BUFFER_BIT
 	                                                                 : GL_COLOR_BUFFER_BIT;
 	gglSync(d);
-	gglTextureFramebuffer(d, to);
-	d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, to->framebuffer);
+	d->gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, gglTextureFramebuffer(d, to));
 	gglTextureFramebuffer(d, from);
 	d->gl.Disable(GL_SCISSOR_TEST);
-	d->gl.BlitFramebuffer(fromRect[0], fromRect[1], fromRect[0] + fromRect[2], fromRect[1] + fromRect[3], toRect[0], toRect[1], toRect[0] + toRect[2],
-	                      toRect[1] + toRect[3], mask, mask == GL_COLOR_BUFFER_BIT ? filter : GL_NEAREST);
+	// Count rows from the bottom, in reverse, where GL shows them bottom row first.
+	GLint const fromY0 = from->bottomUp ? from->height - fromRect[1] : fromRect[1];
+	GLint const fromY1 = from->bottomUp ? from->height - fromRect[1] - fromRect[3] : fromRect[1] + fromRect[3];
+	GLint const toY0 = to->bottomUp ? to->height - toRect[1] : toRect[1];
+	GLint const toY1 = to->bottomUp ? to->height - toRect[1] - toRect[3] : toRect[1] + toRect[3];
+	d->gl.BlitFramebuffer(fromRect[0], fromY0, fromRect[0] + fromRect[2], fromY1, toRect[0], toY0, toRect[0] + toRect[2], toY1, mask,
+	                      mask == GL_COLOR_BUFFER_BIT ? filter : GL_NEAREST);
 	d->gl.Enable(GL_SCISSOR_TEST);
 	d->appliedValid = false;
 	gglPassRestore(d);

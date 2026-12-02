@@ -438,7 +438,7 @@ void drawGfxFrameBegin(void) {
 			V.stale = false;
 		}
 		V.width = width, V.height = height;
-		V.target = gfxGlScreen(V.device, width, height);
+		V.target = gfxGlScreen(V.device, 0, width, height);
 		return;
 	}
 	SDL_Vulkan_GetDrawableSize(app.window, &width, &height);
@@ -459,7 +459,7 @@ void drawGfxFrameEnd(void) {
 	if (screenPass()) {
 		gfxEndPass(V.device);
 		if (V.gl) {
-			gfxGlPresent(V.device, 0);
+			gfxGlPresent(V.device);
 			SDL_GL_SwapWindow(app.window);
 		} else {
 			V.stale = !gfxVkPresent(V.device);

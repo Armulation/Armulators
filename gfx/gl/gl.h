@@ -160,6 +160,7 @@ enum {
 	X(void, UseProgram, (GLuint program))                                                                                      \
 	X(GLint, GetUniformLocation, (GLuint program, const GLchar* name))                                                         \
 	X(void, Uniform1i, (GLint location, GLint value))                                                                          \
+	X(void, Uniform2f, (GLint location, GLfloat x, GLfloat y))                                                                 \
 	X(GLuint, GetUniformBlockIndex, (GLuint program, const GLchar* name))                                                      \
 	X(void, UniformBlockBinding, (GLuint program, GLuint block, GLuint binding))                                               \
 	X(void, GenVertexArrays, (GLsizei n, GLuint* arrays))                                                                      \
@@ -278,10 +279,14 @@ struct GglTex {
 	int width, height, samples;
 	enum GfxFormat format;
 	unsigned usage;
-	// wrapped: another context's texture (gfxGlWrap), never deleted here. swizzled: BGRA8 kept in the
-	// byte order it came in, with red and blue swapped as it's sampled. That's only for a texture that's
-	// only sampled, since nothing draws into it as RGBA.
+	// wrapped: another context's texture (gfxGlWrap, gfxGlWrapTarget), never deleted here. swizzled: BGRA8
+	// kept in the byte order it came in, with red and blue swapped as it's sampled. That's only for a
+	// texture that's only sampled, since nothing draws into it as RGBA.
 	bool wrapped, swizzled;
+	// bottomUp: GL shows it bottom row first, so it's drawn into upside down (gfxGlScreen, gfxGlWrapTarget).
+	// given: a whole framebuffer of the context's (gfxGlScreen), where name is the framebuffer, 0 for the
+	// window's.
+	bool bottomUp, given;
 	// A framebuffer with only this texture attached, for copies, clears and readbacks.
 	GLuint framebuffer;
 	// Set to the device's flushes + 1 when a draw samples it, so it equals that if a draw sampled it since
@@ -307,6 +312,10 @@ struct GglLinked {
 	GLuint name;
 	bool pending;
 	uint64_t key;
+	// The location of its gfx_flip uniform (-1 if it has none) and the value it's set to (see
+	// armulators-spirv's glsl.cpp).
+	GLint flipAt;
+	float flip[2];
 };
 
 struct GglProg {
@@ -396,8 +405,9 @@ struct GglDev {
 	// The number of glFlush calls made, to tell what has happened since the last one (GglTex's sampled).
 	unsigned flushes;
 
-	// The open pass: its framebuffer, size and targets.
-	bool passOpen;
+	// The open pass: its framebuffer, size and targets. passFlip is set when GL shows the target bottom row
+	// first.
+	bool passOpen, passFlip;
 	GLuint passFramebuffer;
 	int passWidth, passHeight;
 	struct GfxPass pass;

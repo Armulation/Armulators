@@ -314,6 +314,26 @@ static void bindings(struct GglDev* d, struct GglProg* p, GLuint program) {
 	}
 }
 
+// Looks up gfx_flip and sets it for a target of gfx's own. The program must be current, and bindings()
+// has made it so. A program's uniforms are 0 until set, and a loaded binary's are 0 again too.
+static void flipFound(struct GglDev* d, struct GglLinked* l) {
+	l->flipAt = d->gl.GetUniformLocation(l->name, "gfx_flip");
+	l->flip[0] = 0, l->flip[1] = 1;
+	if (l->flipAt >= 0) {
+		d->gl.Uniform2f(l->flipAt, l->flip[0], l->flip[1]);
+	}
+}
+
+// Sets gfx_flip (see glsl.cpp) for the pass's target if the program has a different value. The program
+// must be current.
+static void flipSet(struct GglDev* d, struct GglLinked* l) {
+	float const y = d->passFlip ? (float) d->passHeight : 0, sign = d->passFlip ? -1.0f : 1.0f;
+	if (l->flipAt >= 0 && (l->flip[0] != y || l->flip[1] != sign)) {
+		d->gl.Uniform2f(l->flipAt, y, sign);
+		l->flip[0] = y, l->flip[1] = sign;
+	}
+}
+
 // Makes a linked program usable, waiting for it if it's being linked in the background. It's saved to
 // the cache and its bindings are set. If it failed, it's deleted and name is set to 0.
 static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
@@ -332,6 +352,7 @@ static void finish(struct GglDev* d, struct GglProg* p, struct GglLinked* l) {
 		cacheSave(d, l->name, l->key);
 	}
 	bindings(d, p, l->name);
+	flipFound(d, l);
 }
 
 // Starts the program for these specialization constants. It comes from the cache if it's there, or else
@@ -406,6 +427,7 @@ static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32
 	p->last = p->linkedCount - 1;
 	if (loaded) {
 		bindings(d, p, program);
+		flipFound(d, l);
 	} else if (!later) {
 		finish(d, p, l);
 	}
@@ -414,7 +436,7 @@ static struct GglLinked* start(struct GglDev* d, struct GglProg* p, const uint32
 
 // Returns the program linked for these specialization constants, linking it the first time or loading it
 // from the cache, with its bindings set. Waits for it if it's being linked in the background.
-static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
+static struct GglLinked* linkedEntry(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
 	struct GglLinked* l = entry(p, specs);
 	if (!l) {
 		l = start(d, p, specs, false);
@@ -422,6 +444,11 @@ static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs)
 	if (l && l->pending) {
 		finish(d, p, l);
 	}
+	return l && l->name ? l : NULL;
+}
+
+static GLuint linked(struct GglDev* d, struct GglProg* p, const uint32_t* specs) {
+	struct GglLinked* l = linkedEntry(d, p, specs);
 	return l ? l->name : 0;
 }
 
@@ -502,20 +529,36 @@ static void attach(struct GglDev* d, GLenum attachment, struct GglTex* t) {
 	}
 }
 
-// Returns the pass's framebuffer, bound. New ones are kept, replacing the one used longest ago.
-static GLuint framebuffer(struct GglDev* d, const struct GfxPass* pass) {
+// Binds the pass's framebuffer and returns it in name. New ones are kept, replacing the one used longest
+// ago. Returns false if GL can't draw into the targets together. A framebuffer given whole (gfxGlScreen)
+// is used as it is, and only on its own.
+static bool framebuffer(struct GglDev* d, const struct GfxPass* pass, GLuint* name) {
 	struct GglFramebuffer key = { 0 };
 	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
 		key.colors[c] = GGL_TEX(pass->colors[c].texture);
 	}
 	key.depth = GGL_TEX(pass->depth.texture);
+	bool mixed = key.depth && key.depth->given;
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		mixed |= key.colors[c] && key.colors[c]->given && (c || key.depth || key.colors[1]);
+	}
+	if (mixed) {
+		gfxFail(&d->base, "a pass with a framebuffer given whole and other targets");
+		return false;
+	}
+	if (key.colors[0] && key.colors[0]->given) {
+		d->gl.BindFramebuffer(GL_FRAMEBUFFER, key.colors[0]->name);
+		*name = key.colors[0]->name;
+		return true;
+	}
 	int oldest = 0;
 	for (int i = 0; i < GGL_FRAMEBUFFERS; ++i) {
 		struct GglFramebuffer* f = &d->framebuffers[i];
 		if (f->name && f->depth == key.depth && !memcmp(f->colors, key.colors, sizeof key.colors)) {
 			f->used = ++d->framebufferUse;
 			d->gl.BindFramebuffer(GL_FRAMEBUFFER, f->name);
-			return f->name;
+			*name = f->name;
+			return true;
 		}
 		if (f->used < d->framebuffers[oldest].used) {
 			oldest = i;
@@ -547,14 +590,27 @@ static GLuint framebuffer(struct GglDev* d, const struct GfxPass* pass) {
 		d->gl.DeleteFramebuffers(1, &f->name);
 		memset(f, 0, sizeof *f);
 		d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
-		return 0;
+		return false;
 	}
-	return f->name;
+	*name = f->name;
+	return true;
+}
+
+// Returns the first row, as GL counts it, of height rows starting at y. In a flipped pass that's from the
+// bottom.
+static GLint rowsAt(const struct GglDev* d, GLint y, GLint height) {
+	return d->passFlip ? d->passHeight - y - height : y;
 }
 
 static void viewportAndScissor(struct GglDev* d) {
-	d->gl.Viewport(d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3]);
-	d->gl.Scissor(d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
+	d->gl.Viewport(d->viewport[0], rowsAt(d, d->viewport[1], d->viewport[3]), d->viewport[2], d->viewport[3]);
+	d->gl.Scissor(d->scissor[0], rowsAt(d, d->scissor[1], d->scissor[3]), d->scissor[2], d->scissor[3]);
+}
+
+// The name GL takes for a color attachment to discard. The window's own (framebuffer 0) is GL_COLOR.
+static GLenum colorAttachment(const struct GfxPass* pass, int c) {
+	struct GglTex const* t = GGL_TEX(pass->colors[c].texture);
+	return t->given && !t->name ? GL_COLOR : GL_COLOR_ATTACHMENT0 + (GLenum) c;
 }
 
 void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
@@ -567,18 +623,18 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 		gfxFail(device, "a pass with no targets");
 		return;
 	}
-	GLuint const name = framebuffer(d, pass);
-	if (!name) {
+	GLuint name;
+	if (!framebuffer(d, pass, &name)) {
 		return;
 	}
 	d->passOpen = true, d->passFramebuffer = name, d->pass = *pass;
-	d->passWidth = first->width, d->passHeight = first->height;
+	d->passWidth = first->width, d->passHeight = first->height, d->passFlip = first->bottomUp;
 	// Targets that aren't loaded are discarded first, so a tiler needn't load them, and then cleared.
 	GLenum discard[GFX_TARGETS_MAX + 1];
 	int discards = 0;
 	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
 		if (pass->colors[c].texture && pass->colors[c].load != GFX_LOAD) {
-			discard[discards++] = GL_COLOR_ATTACHMENT0 + (GLenum) c;
+			discard[discards++] = colorAttachment(pass, c);
 		}
 	}
 	if (pass->depth.texture && pass->depth.load != GFX_LOAD) {
@@ -626,7 +682,7 @@ void gglEndPass(GfxDevice* device) {
 	int discards = 0;
 	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
 		if (d->pass.colors[c].texture && d->pass.colors[c].discard) {
-			discard[discards++] = GL_COLOR_ATTACHMENT0 + (GLenum) c;
+			discard[discards++] = colorAttachment(&d->pass, c);
 		}
 	}
 	if (d->pass.depth.texture && d->pass.depth.discard) {
@@ -643,7 +699,7 @@ void gglViewport(GfxDevice* device, float x, float y, float width, float height)
 	struct GglDev* d = GGL(device);
 	d->viewport[0] = (GLint) (x + 0.5f), d->viewport[1] = (GLint) (y + 0.5f);
 	d->viewport[2] = (GLint) (width + 0.5f), d->viewport[3] = (GLint) (height + 0.5f);
-	d->gl.Viewport(d->viewport[0], d->viewport[1], d->viewport[2], d->viewport[3]);
+	d->gl.Viewport(d->viewport[0], rowsAt(d, d->viewport[1], d->viewport[3]), d->viewport[2], d->viewport[3]);
 }
 
 void gglScissor(GfxDevice* device, int x, int y, int width, int height) {
@@ -658,7 +714,7 @@ void gglScissor(GfxDevice* device, int x, int y, int width, int height) {
 	}
 	width = width > 0 ? width : 0, height = height > 0 ? height : 0;
 	d->scissor[0] = x, d->scissor[1] = y, d->scissor[2] = width, d->scissor[3] = height;
-	d->gl.Scissor(x, y, width, height);
+	d->gl.Scissor(x, rowsAt(d, y, height), width, height);
 }
 
 void gglBlendColor(GfxDevice* device, const float color[4]) {
@@ -685,7 +741,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		gfxFail(device, "a clear outside a pass");
 		return;
 	}
-	d->gl.Scissor(x, y, width, height);
+	d->gl.Scissor(x, rowsAt(d, y, height), width, height);
 	if (target == GFX_CLEAR_STENCIL) {
 		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
 		if (!t || t->format != GFX_FORMAT_DEPTH_STENCIL) {
@@ -713,7 +769,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 			d->gl.ClearBufferfv(GL_COLOR, target, value);
 		}
 	}
-	d->gl.Scissor(d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
+	d->gl.Scissor(d->scissor[0], rowsAt(d, d->scissor[1], d->scissor[3]), d->scissor[2], d->scissor[3]);
 	d->appliedValid = false;
 }
 
@@ -780,7 +836,8 @@ static void applyState(struct GglDev* d) {
 		d->gl.Enable(GL_CULL_FACE);
 		d->gl.CullFace(s->cull == GFX_CULL_FRONT ? GL_FRONT : GL_BACK);
 	}
-	d->gl.FrontFace(s->clockwise ? GL_CW : GL_CCW);
+	// Reversed in a flipped pass, because flipping reverses the triangles' winding too.
+	d->gl.FrontFace(s->clockwise != d->passFlip ? GL_CW : GL_CCW);
 	if (depth) {
 		d->gl.Enable(GL_DEPTH_TEST);
 		d->gl.DepthFunc(GL_NEVER + s->depthCompare);
@@ -971,13 +1028,16 @@ static bool ready(struct GglDev* d, bool compute) {
 		gfxFail(&d->base, "a draw outside a pass");
 		return false;
 	}
-	GLuint const program = linked(d, p, d->state.specs);
-	if (!program) {
+	struct GglLinked* const l = linkedEntry(d, p, d->state.specs);
+	if (!l) {
 		return false;
 	}
-	if (program != d->usedProgram) {
-		d->gl.UseProgram(program);
-		d->usedProgram = program;
+	if (l->name != d->usedProgram) {
+		d->gl.UseProgram(l->name);
+		d->usedProgram = l->name;
+	}
+	if (!compute) {
+		flipSet(d, l);
 	}
 	if (p->push && !d->pushSent) {
 		void* at = gglStream(&d->base, GFX_CONSTANTS_MAX, (size_t) d->uniformAlign, &d->pushRef);
