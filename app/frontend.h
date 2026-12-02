@@ -67,6 +67,10 @@ enum Filter {
 	FILTER_SHARP,
 	FILTER_SMOOTH,
 	FILTER_SHARP_SMOOTH,
+	// Qualcomm's Snapdragon Game Super Resolution 1 (app/gfx/sgsr.frag). It's smooth with sharpened
+	// edges, for 3D pictures drawn smaller than the window. It falls back to Smooth where it can't run
+	// (SDL's renderer, GL without texture gathers).
+	FILTER_SGSR,
 	FILTERS,
 };
 

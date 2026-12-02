@@ -158,7 +158,7 @@ function(armulators_app TARGET)
 		target_compile_definitions(${TARGET} PRIVATE APP_GFX)
 		target_link_libraries(${TARGET} armulators-gfx)
 		armulators_spirv(${TARGET} ${app}/gfx/draw.vert ${app}/gfx/draw.frag ${app}/gfx/picture.vert ${app}/gfx/picture.frag
-			${app}/gfx/effect.vert)
+			${app}/gfx/effect.vert ${app}/gfx/sgsr.frag)
 		set_target_properties(${TARGET} PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endfunction()

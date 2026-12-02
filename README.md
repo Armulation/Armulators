@@ -90,7 +90,8 @@ when `ARMULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
 (`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own
-headers), `app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font
+headers), `app/stb_truetype.h` (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's
+Snapdragon Game Super Resolution: `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font
 License 1.1, `LICENSES/OFL-1.1.txt`) and `deps/`: glslang under the licenses in `deps/glslang`, the
 Vulkan headers in `deps/vulkan` and SPIRV-Cross in `deps/SPIRV-Cross` Apache-2.0 OR MIT (SPIRV-Cross's
 Khronos headers under their own, in `deps/SPIRV-Cross/LICENSES`), and the rest MIT and public domain,

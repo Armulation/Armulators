@@ -26,6 +26,7 @@
 #include "draw.vert.h"
 #include "effect.vert.h"
 #include "picture.frag.h"
+#include "sgsr.frag.h"
 #include "picture.vert.h"
 
 enum { BATCH_VERTICES = 65535 };
@@ -42,6 +43,8 @@ static struct {
 	bool gl, gles;
 	SDL_GLContext context;
 	GfxProgram *drawProgram, *pictureProgram;
+	// The SGSR filter's program. It's NULL when the GPU can't run it (GL without texture gathers).
+	GfxProgram* sgsrProgram;
 	DrawImage* white;
 	// The swapchain's size, and whether it must be made again.
 	int width, height;
@@ -174,6 +177,13 @@ bool drawGfxStart(bool gl) {
 	                                                                         .fragment = GFX_CODE(picture_frag),
 	                                                                         .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
 	                                                                         .specs = 1, .name = "the picture" });
+	// SGSR's texture gathers need Vulkan, GL 4.0 or GLES 3.1. If the context can't link it, the SGSR
+	// filter falls back to Smooth.
+	if (V.pictureProgram) {
+		V.sgsrProgram = gfxCreateProgram(V.device, &(struct GfxProgramInfo) { .vertex = GFX_CODE(picture_vert), .fragment = GFX_CODE(sgsr_frag),
+		                                                                      .bindings = { [0] = GFX_BIND_TEXTURE }, .constantBytes = 32,
+		                                                                      .name = "the SGSR filter" });
+	}
 	V.white = calloc(1, sizeof *V.white);
 	if (V.white) {
 		*V.white = (DrawImage) { NULL, NULL, 1, 1, DRAW_ARGB8888, DRAW_BLEND };
@@ -206,6 +216,9 @@ void drawGfxStop(void) {
 	}
 	gfxDestroyProgram(V.device, V.drawProgram);
 	gfxDestroyProgram(V.device, V.pictureProgram);
+	if (V.sgsrProgram) {
+		gfxDestroyProgram(V.device, V.sgsrProgram);
+	}
 	gfxDestroy(V.device);
 	if (V.context) {
 		SDL_GL_MakeCurrent(app.window, NULL);
@@ -482,8 +495,10 @@ static const float wholeTexture[4] = { 0, 0, 1, 1 };
 // the filter.
 static void drawTexture(GfxTexture* texture, const float uv[4], SDL_Rect to, int width, int height, int filter) {
 	struct GfxState state = { .topology = GFX_TRIANGLE_STRIP };
+	bool const sgsr = filter == FILTER_SGSR && V.sgsrProgram;
+	filter = filter == FILTER_SGSR ? FILTER_SMOOTH : filter;
 	state.specs[0] = filter == FILTER_SMOOTH ? 1 : filter == FILTER_SHARP_SMOOTH ? 2 : 0;
-	gfxUse(V.device, V.pictureProgram, &state);
+	gfxUse(V.device, sgsr ? V.sgsrProgram : V.pictureProgram, &state);
 	float const constants[8] = {
 		2.0f * (float) to.x / (float) width - 1.0f, 2.0f * (float) to.y / (float) height - 1.0f,
 		2.0f * (float) (to.x + to.w) / (float) width - 1.0f, 2.0f * (float) (to.y + to.h) / (float) height - 1.0f,

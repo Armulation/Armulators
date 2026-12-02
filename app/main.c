@@ -573,7 +573,7 @@ static void makeGameTexture(unsigned width, unsigned height) {
 	if (app.game) {
 		SDL_DestroyTexture(app.game);
 	}
-	app.gameSmooth = settings.filter == FILTER_SMOOTH;
+	app.gameSmooth = settings.filter == FILTER_SMOOTH || settings.filter == FILTER_SGSR;
 	Uint32 const format = app.hardwareTexture ? SDL_PIXELFORMAT_RGBA32 :
 		app.format == RETRO_PIXEL_FORMAT_XRGB8888 ? SDL_PIXELFORMAT_ARGB8888 : SDL_PIXELFORMAT_RGB565;
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, app.gameSmooth ? "linear" : "nearest");
@@ -1678,7 +1678,7 @@ void drawPicture(SDL_Rect to) {
 static void present(void) {
 	drawFrameBegin();
 	bool const gpu = drawGfx();
-	if (!gpu && app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH)) {
+	if (!gpu && app.game && app.loaded && app.gameSmooth != (settings.filter == FILTER_SMOOTH || settings.filter == FILTER_SGSR)) {
 		makeGameTexture(app.gameWidth, app.gameHeight);
 		if (app.hardwareTexture) {
 			hwBegin();

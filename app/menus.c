@@ -1299,9 +1299,10 @@ static void videoMenu(void) {
 	helpFor("Scales by whole numbers only, so every pixel is the same size; leaves a border.");
 	addValue("Aspect Ratio", settings.stretch ? "Fill the Window" : "The Console's", changeSetting, SET_STRETCH);
 	helpFor("The Console's keeps the screen's shape; Fill the Window stretches it.");
-	static const char* const filters[FILTERS] = { "Sharp", "Smooth", "Sharp Smooth" };
+	static const char* const filters[FILTERS] = { "Sharp", "Smooth", "Sharp Smooth", "SGSR" };
 	addValue("Filter", filters[settings.filter], changeSetting, SET_FILTER);
-	helpFor("Sharp keeps pixels square; Smooth blends them; Sharp Smooth keeps them square and blends only their edges.");
+	helpFor("Sharp keeps pixels square; Smooth blends them; Sharp Smooth keeps them square and blends only their edges; "
+	        "SGSR blends them and sharpens edges, for 3D games drawn smaller than the screen.");
 	addHeader("On-Screen Display");
 	addValue("Show Frame Rate", onOff(settings.showFps), changeSetting, SET_FPS);
 	helpFor("Frames a second, at the top right.");
