@@ -439,6 +439,7 @@ static void submit(struct VkDev* d, bool last) {
 	t->poolsUsed = 0;
 	gvkStreamsRenew(d, t);
 	t->serial = ++d->serial;
+	gvkCacheMaybeSave(d);
 }
 
 void gvkWaitTurn(struct VkDev* d, uint64_t serial) {

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 static void destroy(GfxDevice* device);
@@ -623,6 +624,30 @@ static void cacheSave(struct VkDev* d) {
 		}
 	}
 	free(data);
+}
+
+// Writes the pipeline cache to disk while the device is alive, not only when it's destroyed, because a
+// crash or a killed frontend would lose every pipeline made. It writes once pipelines have been made
+// since the last write and none for a second (so a burst of compiles is over), and at most every ten
+// seconds. It runs at the end of a turn on the drawing thread. The driver locks the cache while the
+// worker thread makes pipelines in it.
+void gvkCacheMaybeSave(struct VkDev* d) {
+	int const made = __atomic_load_n(&d->pipelinesMade, __ATOMIC_RELAXED);
+	if (!d->cacheDirectory[0] || made == d->cacheSavedMade) {
+		return;
+	}
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	double const now = (double) ts.tv_sec + (double) ts.tv_nsec * 1e-9;
+	if (made != d->cacheSeenMade) {
+		d->cacheSeenMade = made, d->cacheChangedTime = now;
+		return;
+	}
+	if (now - d->cacheChangedTime < 1.0 || (d->cacheSavedTime > 0 && now - d->cacheSavedTime < 10.0)) {
+		return;
+	}
+	cacheSave(d);
+	d->cacheSavedMade = made, d->cacheSavedTime = now;
 }
 
 static int maxSamples(VkSampleCountFlags flags) {

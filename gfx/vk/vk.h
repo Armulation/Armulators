@@ -421,6 +421,11 @@ struct VkDev {
 		} pushed[2][GFX_BINDINGS_MAX];
 	} bound;
 	int pipelinesMade;
+	// For writing the pipeline cache to disk while the device is alive (gvkCacheMaybeSave): the value of
+	// pipelinesMade when the cache was last written and when it last changed, and the times of both in
+	// seconds.
+	int cacheSavedMade, cacheSeenMade;
+	double cacheSavedTime, cacheChangedTime;
 
 	// Pipelines, looked up by key. They're kept as pointers so a pending one doesn't move. jobs has the
 	// ones gfxPrepare asked for, which the worker thread makes.
@@ -543,6 +548,7 @@ bool gvkTurnsStart(struct VkDev* d);
 void gvkTurnsFree(struct VkDev* d);
 void gvkGarbage(struct VkDev* d, int kind, void* object, uint64_t handle);
 VkCommandBuffer gvkMain(struct VkDev* d);
+void gvkCacheMaybeSave(struct VkDev* d);
 VkCommandBuffer gvkTransfer(struct VkDev* d);
 VkCommandBuffer gvkTransferUsing(struct VkDev* d, const struct VkUse* uses, int n);
 VkCommandBuffer gvkTransferInto(struct VkDev* d, uint64_t* used, uint64_t* early);
