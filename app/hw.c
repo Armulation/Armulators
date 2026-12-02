@@ -11,6 +11,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <unistd.h>
 #include "pixels.h"
 
 // The few GL names used here, the same in GL and GLES.
@@ -375,7 +377,10 @@ enum {
 	EGL_DMA_BUF_PLANE0_FD_EXT = 0x3272, EGL_DMA_BUF_PLANE0_OFFSET_EXT = 0x3273, EGL_DMA_BUF_PLANE0_PITCH_EXT = 0x3274,
 	EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT = 0x3443, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT = 0x3444,
 	DRM_FORMAT_ABGR8888 = 0x34324241,
+	EGL_SYNC_NATIVE_FENCE_ANDROID = 0x3144, EGL_SYNC_NATIVE_FENCE_FD_ANDROID = 0x3145,
+	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
 };
+#define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
 
 static struct {
 	SDL_GLContext context, renderer;
@@ -389,6 +394,17 @@ static struct {
 	struct { uint64_t id; void* image; GLuint texture; } images[4];
 	GLuint read, draw;
 	bool ready, modifiers;
+	// The hand-over on the GPU: Android native fences (sync files) between Vulkan and EGL, GL fences
+	// between this context and SDL's.
+	void* (*createSync)(void*, unsigned, const int*);
+	unsigned (*destroySync)(void*, void*);
+	int (*waitSync)(void*, void*, int);
+	int (*dupNativeFence)(void*, void*);
+	void* (*fenceSync)(GLenum, unsigned);
+	void (*glWaitSync)(void*, unsigned, unsigned long long);
+	void (*deleteSync)(void*);
+	void (*flush)(void);
+	bool fences;
 } external;
 
 bool hwSharedReady(void) { return external.ready; }
@@ -448,9 +464,56 @@ bool hwSharedStart(void) {
 	external.modifiers = extensions && strstr(extensions, "EGL_EXT_image_dma_buf_import_modifiers");
 	external.ready = external.createImage && external.destroyImage && external.imageTarget && extensions &&
 		strstr(extensions, "EGL_EXT_image_dma_buf_import") && loadGl() && blitFramebuffer && finish;
+	external.createSync = getProc ? getProc("eglCreateSyncKHR") : NULL;
+	external.destroySync = getProc ? getProc("eglDestroySyncKHR") : NULL;
+	external.waitSync = getProc ? getProc("eglWaitSyncKHR") : NULL;
+	external.dupNativeFence = getProc ? getProc("eglDupNativeFenceFDANDROID") : NULL;
+	external.fenceSync = (void*) SDL_GL_GetProcAddress("glFenceSync");
+	external.glWaitSync = (void*) SDL_GL_GetProcAddress("glWaitSync");
+	external.deleteSync = (void*) SDL_GL_GetProcAddress("glDeleteSync");
+	external.flush = (void*) SDL_GL_GetProcAddress("glFlush");
+	external.fences = external.ready && !getenv("ARMULATORS_CPU_HANDOVER") && strstr(extensions, "EGL_ANDROID_native_fence_sync") &&
+		strstr(extensions, "EGL_KHR_wait_sync") && external.createSync && external.destroySync && external.waitSync &&
+		external.dupNativeFence && external.fenceSync && external.glWaitSync && external.deleteSync && external.flush;
 	SDL_GL_MakeCurrent(app.window, external.renderer);
 	if (!external.ready) hwSharedStop();
 	return external.ready;
+}
+
+// The picture's EGL image and texture in the external context (current), made again when the image
+// behind the index changes; false when EGL won't import it.
+static bool sharedImport(unsigned index, const struct HwSharedImage* image) {
+	if (external.images[index].id != image->serial) {
+		if (external.images[index].texture) gl.DeleteTextures(1, &external.images[index].texture);
+		if (external.images[index].image) external.destroyImage(external.display, external.images[index].image);
+		memset(&external.images[index], 0, sizeof external.images[index]);
+		const int attributes[] = { EGL_WIDTH, image->width, EGL_HEIGHT, image->height, EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_ABGR8888,
+			EGL_DMA_BUF_PLANE0_FD_EXT, image->fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, image->offset, EGL_DMA_BUF_PLANE0_PITCH_EXT, image->pitch,
+			external.modifiers ? EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT : EGL_NONE, 0, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, 0, EGL_NONE };
+		external.images[index].image = external.createImage(external.display, NULL, EGL_LINUX_DMA_BUF_EXT, NULL, attributes);
+		if (external.images[index].image) {
+			gl.GenTextures(1, &external.images[index].texture);
+			gl.BindTexture(GL_TEXTURE_2D, external.images[index].texture);
+			external.imageTarget(GL_TEXTURE_2D, external.images[index].image);
+			external.images[index].id = image->serial;
+		}
+	}
+	return external.images[index].image != NULL;
+}
+
+// The picture copied into SDL's texture (target), in the external context.
+static bool sharedCopy(unsigned index, const struct HwSharedImage* image, GLint target) {
+	if (!external.read) gl.GenFramebuffers(1, &external.read);
+	if (!external.draw) gl.GenFramebuffers(1, &external.draw);
+	gl.BindFramebuffer(GL_READ_FRAMEBUFFER, external.read);
+	gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, external.images[index].texture, 0);
+	gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, external.draw);
+	gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+	bool const complete = gl.CheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+		gl.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+	if (complete) blitFramebuffer(0, 0, image->width, image->height, 0, 0, image->width, image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+	gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+	return complete;
 }
 
 bool hwSharedPresent(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image) {
@@ -467,39 +530,90 @@ bool hwSharedPresent(SDL_Texture* texture, unsigned index, const struct HwShared
 		return hwSharedPresent(texture, index, image);
 	}
 	if (SDL_GL_MakeCurrent(app.window, external.context)) return false;
-	if (external.images[index].id != image->serial) {
-		if (external.images[index].texture) gl.DeleteTextures(1, &external.images[index].texture);
-		if (external.images[index].image) external.destroyImage(external.display, external.images[index].image);
-		memset(&external.images[index], 0, sizeof external.images[index]);
-		const int attributes[] = { EGL_WIDTH, image->width, EGL_HEIGHT, image->height, EGL_LINUX_DRM_FOURCC_EXT, DRM_FORMAT_ABGR8888,
-			EGL_DMA_BUF_PLANE0_FD_EXT, image->fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, image->offset, EGL_DMA_BUF_PLANE0_PITCH_EXT, image->pitch,
-			external.modifiers ? EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT : EGL_NONE, 0, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, 0, EGL_NONE };
-		external.images[index].image = external.createImage(external.display, NULL, EGL_LINUX_DMA_BUF_EXT, NULL, attributes);
-		if (external.images[index].image) {
-			gl.GenTextures(1, &external.images[index].texture);
-			gl.BindTexture(GL_TEXTURE_2D, external.images[index].texture);
-			external.imageTarget(GL_TEXTURE_2D, external.images[index].image);
-			external.images[index].id = image->serial;
-		}
-	}
-	bool ready = external.images[index].image != NULL;
-	if (ready) {
-		if (!external.read) gl.GenFramebuffers(1, &external.read);
-		if (!external.draw) gl.GenFramebuffers(1, &external.draw);
-		gl.BindFramebuffer(GL_READ_FRAMEBUFFER, external.read);
-		gl.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, external.images[index].texture, 0);
-		gl.BindFramebuffer(GL_DRAW_FRAMEBUFFER, external.draw);
-		gl.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
-		ready = gl.CheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
-			gl.CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-		if (ready) {
-			blitFramebuffer(0, 0, image->width, image->height, 0, 0, image->width, image->height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-			finish();
-		}
-		gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
-	}
+	bool const ready = sharedImport(index, image) && sharedCopy(index, image, target);
+	if (ready) finish();
 	SDL_GL_MakeCurrent(app.window, renderer);
 	return ready;
+}
+
+bool hwSharedFences(void) { return external.ready && external.fences; }
+
+// A sync file waited for on the CPU, where the GPU can't take it.
+static void waitFile(int fd) {
+	if (fd < 0) return;
+	struct pollfd p = { fd, POLLIN, 0 };
+	poll(&p, 1, -1);
+	close(fd);
+}
+
+// hwSharedPresent with its waits on the GPU: GL waits for ready (Vulkan's sync file for the
+// picture, owned here; -1 for none) and gives back in done the sync file of its copy (-1 when the
+// copy was finished on the CPU instead), and SDL's context and this one wait on each other's GL
+// fences instead of glFinish.
+bool hwSharedPresentFenced(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image, int ready, int* done) {
+	*done = -1;
+	if (!external.fences) {
+		waitFile(ready);
+		return hwSharedPresent(texture, index, image);
+	}
+	if (index >= 4 || image->fd < 0 || image->offset > INT32_MAX || image->pitch > INT32_MAX || SDL_GL_BindTexture(texture, NULL, NULL)) {
+		waitFile(ready);
+		return false;
+	}
+	SDL_GLContext renderer = SDL_GL_GetCurrentContext();
+	GLint target;
+	gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &target);
+	// SDL's drawing with the texture comes before the copy into it.
+	void* drawn = external.fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	external.flush();
+	SDL_GL_UnbindTexture(texture);
+	if (renderer != external.renderer) {
+		if (drawn) external.deleteSync(drawn);
+		hwSharedStop();
+		if (!hwSharedStart()) {
+			waitFile(ready);
+			return false;
+		}
+		return hwSharedPresentFenced(texture, index, image, ready, done);
+	}
+	if (SDL_GL_MakeCurrent(app.window, external.context)) {
+		if (drawn) external.deleteSync(drawn);
+		waitFile(ready);
+		return false;
+	}
+	if (drawn) {
+		external.glWaitSync(drawn, 0, GL_TIMEOUT_IGNORED);
+		external.deleteSync(drawn);
+	}
+	// Vulkan's picture is done before the copy from it.
+	if (ready >= 0) {
+		const int attributes[] = { EGL_SYNC_NATIVE_FENCE_FD_ANDROID, ready, EGL_NONE };
+		void* sync = external.createSync(external.display, EGL_SYNC_NATIVE_FENCE_ANDROID, attributes);
+		if (sync) {
+			external.waitSync(external.display, sync, 0);
+			external.destroySync(external.display, sync);
+		} else {
+			waitFile(ready);
+		}
+	}
+	bool const shown = sharedImport(index, image) && sharedCopy(index, image, target);
+	// The copy's end: a sync file for Vulkan, which writes the picture again after it, and a GL fence
+	// for SDL's drawing with the texture.
+	const int none[] = { EGL_NONE };
+	void* copied = external.createSync(external.display, EGL_SYNC_NATIVE_FENCE_ANDROID, none);
+	void* blitted = external.fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	external.flush();
+	if (copied) {
+		*done = external.dupNativeFence(external.display, copied);
+		external.destroySync(external.display, copied);
+	}
+	if (*done < 0) finish();
+	SDL_GL_MakeCurrent(app.window, renderer);
+	if (blitted) {
+		external.glWaitSync(blitted, 0, GL_TIMEOUT_IGNORED);
+		external.deleteSync(blitted);
+	}
+	return shown;
 }
 
 void hwRendererGoing(void) {

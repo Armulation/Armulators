@@ -11,6 +11,8 @@
 #include "libretro_vulkan.h"
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <unistd.h>
 #include "pixels.h"
 #include "../vkgl/vkgl.h"
 
@@ -37,6 +39,13 @@ struct Download {
 	unsigned width, height;
 	VkFormat format;
 	bool coherent, cached, pending, valid;
+	// The hand-over to GL on the GPU: the release signals released, exported as a sync file for GL
+	// to wait on; the acquire, with its own pool and fence, waits for GL's copy through acquired.
+	VkSemaphore released, acquired;
+	VkCommandPool acquirePool;
+	VkCommandBuffer acquireCommand;
+	VkFence acquireFence;
+	bool acquirePending;
 };
 
 static struct {
@@ -64,6 +73,11 @@ static struct {
 	VkSemaphore* waits;
 	uint32_t waitCount, sourceFamily;
 	unsigned maxWidth, maxHeight;
+	PFN_vkCreateSemaphore CreateSemaphore;
+	PFN_vkDestroySemaphore DestroySemaphore;
+	PFN_vkGetSemaphoreFdKHR GetSemaphoreFdKHR;
+	PFN_vkImportSemaphoreFdKHR ImportSemaphoreFdKHR;
+	bool gpuHandover, handoverLogged;
 } v;
 
 static void lockQueue(void* handle) { SDL_LockMutex(v.mutex); }
@@ -154,6 +168,10 @@ void hwVulkanStop(void) {
 			dropBuffer(slot);
 			if (slot->fence) v.DestroyFence(v.interface.device, slot->fence, NULL);
 			if (slot->pool) v.DestroyCommandPool(v.interface.device, slot->pool, NULL);
+			if (slot->acquireFence) v.DestroyFence(v.interface.device, slot->acquireFence, NULL);
+			if (slot->acquirePool) v.DestroyCommandPool(v.interface.device, slot->acquirePool, NULL);
+			if (slot->released && v.DestroySemaphore) v.DestroySemaphore(v.interface.device, slot->released, NULL);
+			if (slot->acquired && v.DestroySemaphore) v.DestroySemaphore(v.interface.device, slot->acquired, NULL);
 		}
 		if (v.negotiated && v.negotiation.destroy_device) v.negotiation.destroy_device();
 		if (v.DestroyDevice) v.DestroyDevice(v.interface.device, NULL);
@@ -171,7 +189,9 @@ static VkDevice createDevice(VkPhysicalDevice gpu, void* opaque, const VkDeviceC
 		"VK_KHR_dedicated_allocation", "VK_KHR_get_memory_requirements2", "VK_EXT_queue_family_foreign" };
 	// For drivers that import dma-bufs but don't export them: vkgl then imports a linear image with an
 	// explicit DRM modifier (VK_KHR_image_format_list is the modifier extension's own need below 1.2).
-	const char* optional[] = { "VK_EXT_image_drm_format_modifier", "VK_KHR_image_format_list" };
+	// VK_KHR_external_semaphore_fd: the hand-over's sync files (hwVulkanPresent).
+	const char* optional[] = { "VK_EXT_image_drm_format_modifier", "VK_KHR_image_format_list", "VK_KHR_external_semaphore",
+		"VK_KHR_external_semaphore_fd" };
 	bool optionalFound[sizeof optional / sizeof *optional] = { false };
 	uint32_t count = 0;
 	bool supported = v.EnumerateDeviceExtensionProperties(gpu, NULL, &count, NULL) == VK_SUCCESS;
@@ -253,6 +273,36 @@ static bool defaultDevice(struct retro_vulkan_context* context) {
 	return found;
 }
 
+// The hand-over to GL on the GPU (hwVulkanPresent): each slot's semaphores and the acquire's own
+// pool, command buffer and fence. Without them (or with ARMULATORS_CPU_HANDOVER set) the hand-over
+// waits on the CPU as before.
+static void setupHandover(VkDevice device, uint32_t family) {
+	if (getenv("ARMULATORS_CPU_HANDOVER")) return;
+	v.CreateSemaphore = (PFN_vkCreateSemaphore) v.GetDeviceProcAddr(device, "vkCreateSemaphore");
+	v.DestroySemaphore = (PFN_vkDestroySemaphore) v.GetDeviceProcAddr(device, "vkDestroySemaphore");
+	v.GetSemaphoreFdKHR = (PFN_vkGetSemaphoreFdKHR) v.GetDeviceProcAddr(device, "vkGetSemaphoreFdKHR");
+	v.ImportSemaphoreFdKHR = (PFN_vkImportSemaphoreFdKHR) v.GetDeviceProcAddr(device, "vkImportSemaphoreFdKHR");
+	if (!v.CreateSemaphore || !v.DestroySemaphore || !v.GetSemaphoreFdKHR || !v.ImportSemaphoreFdKHR) return;
+	for (unsigned i = 0; i < DOWNLOADS; i++) {
+		struct Download* slot = &v.downloads[i];
+		VkExportSemaphoreCreateInfo exported = { .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
+			.handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
+		VkSemaphoreCreateInfo exportable = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &exported };
+		VkSemaphoreCreateInfo plain = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+		VkCommandPoolCreateInfo pool = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = family,
+			.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT };
+		VkFenceCreateInfo fence = { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+		if (v.CreateSemaphore(device, &exportable, NULL, &slot->released) != VK_SUCCESS ||
+			v.CreateSemaphore(device, &plain, NULL, &slot->acquired) != VK_SUCCESS ||
+			v.CreateCommandPool(device, &pool, NULL, &slot->acquirePool) != VK_SUCCESS ||
+			v.CreateFence(device, &fence, NULL, &slot->acquireFence) != VK_SUCCESS) return;
+		VkCommandBufferAllocateInfo command = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = slot->acquirePool,
+			.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1 };
+		if (v.AllocateCommandBuffers(device, &command, &slot->acquireCommand) != VK_SUCCESS) return;
+	}
+	v.gpuHandover = true;
+}
+
 bool hwVulkanStart(const struct retro_game_geometry* geometry) {
 	if (!v.asked) return true;
 	v.library = SDL_LoadObject("libvulkan.so.1");
@@ -297,6 +347,7 @@ bool hwVulkanStart(const struct retro_game_geometry* geometry) {
 		if (v.CreateFence(core.device, &fence, NULL, &slot->fence) != VK_SUCCESS) goto fail;
 	}
 	v.lastSubmitted = UINT32_MAX;
+	setupHandover(core.device, core.queue_family_index);
 	v.sharing = (struct VkglSharing) { &v, sharedImage };
 	if (v.sharingDevice == core.device) hwSharedStart();
 	v.interface.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
@@ -460,12 +511,12 @@ void hwVulkanRendererReady(void) {
 	if (v.interface.device && v.interface.device == v.sharingDevice && hwSharedStart()) v.sharing.image = sharedImage;
 }
 
-static bool sharedOwnership(struct Download* slot, bool release) {
-	if (!waitDownload(slot)) return false;
-	VkDevice device = v.interface.device;
-	if (v.ResetCommandPool(device, slot->pool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &slot->fence) != VK_SUCCESS) return false;
+// The picture's queue ownership to GL (release) or back (acquire), recorded into command. After a
+// GPU wait for GL (afterWait) the acquire's barrier takes in everything before it, so the core's
+// later work on the queue comes after GL's copy.
+static bool recordOwnership(VkCommandBuffer command, bool release, bool afterWait) {
 	VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-	if (v.BeginCommandBuffer(slot->command, &begin) != VK_SUCCESS) return false;
+	if (v.BeginCommandBuffer(command, &begin) != VK_SUCCESS) return false;
 	VkImageMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 		.srcAccessMask = release ? VK_ACCESS_MEMORY_WRITE_BIT : 0,
 		.dstAccessMask = release ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
@@ -474,21 +525,70 @@ static bool sharedOwnership(struct Download* slot, bool release) {
 		.srcQueueFamilyIndex = release ? v.interface.queue_index : VK_QUEUE_FAMILY_FOREIGN_EXT,
 		.dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_FOREIGN_EXT : v.interface.queue_index,
 		.image = v.image->create_info.image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-	v.CmdPipelineBarrier(slot->command, release ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+	v.CmdPipelineBarrier(command, release || afterWait ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 		release ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
-	if (v.EndCommandBuffer(slot->command) != VK_SUCCESS) return false;
+	return v.EndCommandBuffer(command) == VK_SUCCESS;
+}
+
+// The release waits for the GPU on the CPU, unless it signals signal (the GPU hand-over), when it
+// returns at once.
+static bool sharedOwnership(struct Download* slot, bool release, VkSemaphore signal) {
+	if (!waitDownload(slot)) return false;
+	VkDevice device = v.interface.device;
+	if (v.ResetCommandPool(device, slot->pool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &slot->fence) != VK_SUCCESS) return false;
+	if (!recordOwnership(slot->command, release, false)) return false;
 	VkPipelineStageFlags* stages = v.waitCount ? malloc((size_t) v.waitCount * sizeof *stages) : NULL;
 	if (v.waitCount && !stages) return false;
 	for (unsigned i = 0; i < v.waitCount; i++) stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
 	VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = v.waitCount,
-		.pWaitSemaphores = v.waits, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &slot->command };
+		.pWaitSemaphores = v.waits, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &slot->command,
+		.signalSemaphoreCount = signal ? 1 : 0, .pSignalSemaphores = &signal };
 	lockQueue(NULL);
 	VkResult result = v.QueueSubmit(v.interface.queue, 1, &submit, slot->fence);
 	unlockQueue(NULL);
 	free(stages);
 	if (result != VK_SUCCESS) return false;
 	slot->pending = true; v.waitCount = 0;
-	return !release || waitDownload(slot);
+	return !release || signal || waitDownload(slot);
+}
+
+// A sync file waited for on the CPU, where Vulkan can't take it.
+static void waitFile(int fd) {
+	if (fd < 0) return;
+	struct pollfd p = { fd, POLLIN, 0 };
+	poll(&p, 1, -1);
+	close(fd);
+}
+
+// The picture back from GL, its queue waiting for done (GL's copy, a sync file; -1 when GL finished it
+// on the CPU), in the acquire's own command buffer so the release needn't have finished.
+static bool sharedAcquireAfter(struct Download* slot, int done) {
+	VkDevice device = v.interface.device;
+	if (slot->acquirePending) {
+		if (v.WaitForFences(device, 1, &slot->acquireFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS) {
+			waitFile(done);
+			return false;
+		}
+		slot->acquirePending = false;
+	}
+	bool waiting = false;
+	if (done >= 0) {
+		VkImportSemaphoreFdInfoKHR import = { .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR, .semaphore = slot->acquired,
+			.flags = VK_SEMAPHORE_IMPORT_TEMPORARY_BIT, .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT, .fd = done };
+		waiting = v.ImportSemaphoreFdKHR(device, &import) == VK_SUCCESS;
+		if (!waiting) waitFile(done);
+	}
+	if (v.ResetCommandPool(device, slot->acquirePool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &slot->acquireFence) != VK_SUCCESS ||
+		!recordOwnership(slot->acquireCommand, false, waiting)) return false;
+	VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = waiting ? 1 : 0,
+		.pWaitSemaphores = &slot->acquired, .pWaitDstStageMask = &stage, .commandBufferCount = 1, .pCommandBuffers = &slot->acquireCommand };
+	lockQueue(NULL);
+	VkResult result = v.QueueSubmit(v.interface.queue, 1, &submit, slot->acquireFence);
+	unlockQueue(NULL);
+	if (result != VK_SUCCESS) return false;
+	slot->acquirePending = true;
+	return true;
 }
 
 bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height) {
@@ -496,9 +596,28 @@ bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height) {
 	const struct HwSharedImage* image = &v.shared[v.imageIndex];
 	if (image->width != width || image->height != height) return false;
 	struct Download* slot = &v.downloads[v.imageIndex];
-	if (!sharedOwnership(slot, true)) return false;
-	bool shown = hwSharedPresent(texture, v.imageIndex, image);
-	if (!sharedOwnership(slot, false)) return false;
+	bool shown;
+	if (v.gpuHandover && hwSharedFences()) {
+		// No waits on the CPU: Vulkan's picture goes to GL with a sync file, GL's copy back with another.
+		if (!sharedOwnership(slot, true, slot->released)) return false;
+		int ready = -1;
+		VkSemaphoreGetFdInfoKHR get = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, .semaphore = slot->released,
+			.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
+		if (v.GetSemaphoreFdKHR(v.interface.device, &get, &ready) != VK_SUCCESS) {
+			// (released stays signaled, so the hand-over stops here)
+			v.gpuHandover = false;
+			ready = -1;
+			if (!waitDownload(slot)) return false;
+		}
+		int done = -1;
+		shown = hwSharedPresentFenced(texture, v.imageIndex, image, ready, &done);
+		if (!sharedAcquireAfter(slot, done)) return false;
+		if (!v.handoverLogged) { SDL_Log("%s: Vulkan hand-over to GL on the GPU (sync files)", APP_NAME); v.handoverLogged = true; }
+	} else {
+		if (!sharedOwnership(slot, true, VK_NULL_HANDLE)) return false;
+		shown = hwSharedPresent(texture, v.imageIndex, image);
+		if (!sharedOwnership(slot, false, VK_NULL_HANDLE)) return false;
+	}
 	if (!shown) {
 		SDL_Log("%s: Vulkan image import unavailable; using CPU presentation", APP_NAME);
 		v.sharing.image = NULL;
