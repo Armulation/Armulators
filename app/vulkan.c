@@ -169,6 +169,10 @@ static VkDevice createDevice(VkPhysicalDevice gpu, void* opaque, const VkDeviceC
 	VkDevice device = VK_NULL_HANDLE;
 	const char* wanted[] = { "VK_KHR_external_memory", "VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf",
 		"VK_KHR_dedicated_allocation", "VK_KHR_get_memory_requirements2", "VK_EXT_queue_family_foreign" };
+	// For drivers that import dma-bufs but don't export them: vkgl then imports a linear image with an
+	// explicit DRM modifier (VK_KHR_image_format_list is the modifier extension's own need below 1.2).
+	const char* optional[] = { "VK_EXT_image_drm_format_modifier", "VK_KHR_image_format_list" };
+	bool optionalFound[sizeof optional / sizeof *optional] = { false };
 	uint32_t count = 0;
 	bool supported = v.EnumerateDeviceExtensionProperties(gpu, NULL, &count, NULL) == VK_SUCCESS;
 	VkExtensionProperties* available = supported ? calloc(count, sizeof *available) : NULL;
@@ -178,9 +182,13 @@ static VkDevice createDevice(VkPhysicalDevice gpu, void* opaque, const VkDeviceC
 		for (unsigned i = 0; i < count; i++) found |= !strcmp(wanted[k], available[i].extensionName);
 		supported &= found;
 	}
+	for (unsigned k = 0; supported && k < sizeof optional / sizeof *optional; k++) {
+		for (unsigned i = 0; i < count; i++) optionalFound[k] |= !strcmp(optional[k], available[i].extensionName);
+	}
 	free(available);
-	const char** extensions = supported ? calloc(info->enabledExtensionCount + sizeof wanted / sizeof *wanted, sizeof *extensions) : NULL;
+	const char** extensions = supported ? calloc(info->enabledExtensionCount + sizeof wanted / sizeof *wanted + sizeof optional / sizeof *optional, sizeof *extensions) : NULL;
 	VkDeviceCreateInfo extra = *info;
+	uint32_t withoutOptional = 0;
 	if (extensions) {
 		for (unsigned i = 0; i < info->enabledExtensionCount; i++) extensions[i] = info->ppEnabledExtensionNames[i];
 		for (unsigned k = 0; k < sizeof wanted / sizeof *wanted; k++) {
@@ -188,9 +196,19 @@ static VkDevice createDevice(VkPhysicalDevice gpu, void* opaque, const VkDeviceC
 			for (unsigned i = 0; i < extra.enabledExtensionCount; i++) found |= !strcmp(wanted[k], extensions[i]);
 			if (!found) extensions[extra.enabledExtensionCount++] = wanted[k];
 		}
+		withoutOptional = extra.enabledExtensionCount;
+		for (unsigned k = 0; k < sizeof optional / sizeof *optional; k++) {
+			bool found = !optionalFound[k];
+			for (unsigned i = 0; i < extra.enabledExtensionCount; i++) found |= !strcmp(optional[k], extensions[i]);
+			if (!found) extensions[extra.enabledExtensionCount++] = optional[k];
+		}
 		extra.ppEnabledExtensionNames = extensions;
 	}
 	VkResult result = v.CreateDevice(gpu, &extra, NULL, &device);
+	if (result != VK_SUCCESS && extensions && extra.enabledExtensionCount > withoutOptional) {
+		extra.enabledExtensionCount = withoutOptional;
+		result = v.CreateDevice(gpu, &extra, NULL, &device);
+	}
 	if (result == VK_SUCCESS && extensions) v.sharingDevice = device;
 	else if (result != VK_SUCCESS && extensions) result = v.CreateDevice(gpu, info, NULL, &device);
 	free(extensions);
