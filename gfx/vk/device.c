@@ -319,6 +319,17 @@ static VkPhysicalDevice bestGpu(VkInstance instance, PFN_vkGetInstanceProcAddr g
 	return best;
 }
 
+// Returns the Vulkan version gfx creates an instance for: the loader's, capped at 1.3. 1.2 is treated as
+// 1.1, because gfx needs nothing that 1.2 made core.
+static uint32_t instanceVersion(PFN_vkGetInstanceProcAddr get) {
+	PFN_vkEnumerateInstanceVersion enumerate = (PFN_vkEnumerateInstanceVersion) get(NULL, "vkEnumerateInstanceVersion");
+	uint32_t version = VK_API_VERSION_1_0;
+	if (!enumerate || enumerate(&version) != VK_SUCCESS) {
+		version = VK_API_VERSION_1_0;
+	}
+	return version >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : version >= VK_API_VERSION_1_1 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0;
+}
+
 // ---- What the devices gfx created have
 
 // Devices created from gfx's choice, and what they were created with. These are a libretro frontend's
@@ -326,16 +337,17 @@ static VkPhysicalDevice bestGpu(VkInstance instance, PFN_vkGetInstanceProcAddr g
 // look up here).
 struct Made {
 	VkDevice device;
-	bool pushDescriptors, ordered, fragmentStores, dynamicState, dynamicState2, dynamicBlend;
+	uint32_t version;  // the instance's Vulkan version, 0 if unknown
+	bool pushDescriptors, ordered, fragmentStores, dynamicState, dynamicState2, dynamicBlend, dynamicCore, memoryBudget, dynamicRendering, localReads;
 };
 static struct Made made[8];
 static int madeNext;
 static pthread_mutex_t madeLock = PTHREAD_MUTEX_INITIALIZER;
 
-static void remember(VkDevice device, const struct Choice* c) {
+static void remember(VkDevice device, uint32_t version, const struct Choice* c) {
 	pthread_mutex_lock(&madeLock);
-	made[madeNext] = (struct Made) { device, c->pushDescriptors, c->ordered, c->features.fragmentStoresAndAtomics,
-		                             c->dynamicState, c->dynamicState2, c->dynamicBlend };
+	made[madeNext] = (struct Made) { device, version, c->pushDescriptors, c->ordered, c->features.fragmentStoresAndAtomics,
+		                             c->dynamicState, c->dynamicState2, c->dynamicBlend, c->dynamicCore, c->memoryBudget, c->dynamicRendering, c->localReads };
 	madeNext = (madeNext + 1) % (int) (sizeof made / sizeof *made);
 	pthread_mutex_unlock(&madeLock);
 }
@@ -366,11 +378,7 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 		return fail(error, errorSize, "no Vulkan loader (libvulkan)");
 	}
 	d->getInstanceProcAddr = get;
-	uint32_t version = VK_API_VERSION_1_0;
-	if (d->vk.EnumerateInstanceVersion) {
-		d->vk.EnumerateInstanceVersion(&version);
-	}
-	version = version >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : version >= VK_API_VERSION_1_1 ? VK_API_VERSION_1_1 : VK_API_VERSION_1_0;
+	uint32_t const version = instanceVersion(get);
 	d->apiVersion = version;
 
 	uint32_t count = 0;
@@ -446,7 +454,7 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 		return fail(error, errorSize, "no Vulkan device");
 	}
 	d->family = c.family, d->presentFamily = c.presentFamily;
-	remember(d->device, &c);
+	remember(d->device, version, &c);
 	d->pushDescriptors = c.pushDescriptors;
 	d->memoryBudget = c.memoryBudget;
 	d->dynamicState = c.dynamicState, d->dynamicState2 = c.dynamicState2, d->dynamicBlend = c.dynamicBlend, d->dynamicCore = c.dynamicCore;
@@ -485,12 +493,49 @@ static const VkApplicationInfo* negotiationApplication(void) {
 	return negotiationApplicationInfo;
 }
 
+// Frontend instances created through the negotiation's create_instance, and the Vulkan version each one
+// was created for.
+static struct {
+	VkInstance instance;
+	uint32_t version;
+} negotiated[4];
+static int negotiatedNext;
+
+// Creates the frontend's instance (negotiation version 2) for the newest Vulkan the loader has, up to
+// 1.3, plus whatever the frontend adds through its wrapper. The core's devices on it then get what 1.3
+// made core, including dynamic rendering. The core's application info sets the lowest version.
+static VkInstance negotiationInstance(PFN_vkGetInstanceProcAddr get, const VkApplicationInfo* app, retro_vulkan_create_instance_wrapper_t create,
+                                      void* opaque) {
+	VkApplicationInfo info = app ? *app : (VkApplicationInfo) { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, NULL, 0, NULL, 0, VK_API_VERSION_1_0 };
+	uint32_t version = instanceVersion(get);
+	version = version > info.apiVersion ? version : info.apiVersion;
+	info.apiVersion = version;
+	VkInstanceCreateInfo const create_info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &info, 0, NULL, 0, NULL };
+	VkInstance const instance = create(opaque, &create_info);
+	if (instance) {
+		pthread_mutex_lock(&madeLock);
+		negotiated[negotiatedNext].instance = instance, negotiated[negotiatedNext].version = version;
+		negotiatedNext = (negotiatedNext + 1) % (int) (sizeof negotiated / sizeof *negotiated);
+		pthread_mutex_unlock(&madeLock);
+	}
+	return instance;
+}
+
 static bool negotiationDevice(struct retro_vulkan_context* context, VkInstance instance, VkPhysicalDevice gpu, VkSurfaceKHR surface,
                               PFN_vkGetInstanceProcAddr get, retro_vulkan_create_device_wrapper_t create, void* opaque) {
 	gpu = gpu ? gpu : bestGpu(instance, get);
+	// The instance's Vulkan version if gfx created it. Otherwise it isn't known: a frontend's own
+	// instance may be 1.0, so only Vulkan 1.0 devices are asked for on it.
+	uint32_t version = 0;
+	pthread_mutex_lock(&madeLock);
+	for (size_t i = 0; i < sizeof negotiated / sizeof *negotiated; ++i) {
+		if (negotiated[i].instance == instance) {
+			version = negotiated[i].version;
+		}
+	}
+	pthread_mutex_unlock(&madeLock);
 	struct Choice c;
-	// The frontend's instance may not be 1.3, so dynamic rendering waits for a device of gfx's own.
-	if (!choose(instance, get, gpu, surface, 0, false, true, true, &c)) {
+	if (!choose(instance, get, gpu, surface, version, true, true, true, &c)) {
 		return false;
 	}
 	VkDevice const device = create(gpu, opaque, &c.info);
@@ -502,7 +547,7 @@ static bool negotiationDevice(struct retro_vulkan_context* context, VkInstance i
 	*context = (struct retro_vulkan_context) { gpu, device, VK_NULL_HANDLE, c.family, VK_NULL_HANDLE, c.presentFamily };
 	getQueue(device, c.family, 0, &context->queue);
 	getQueue(device, c.presentFamily, 0, &context->presentation_queue);
-	remember(device, &c);
+	remember(device, version, &c);
 	return true;
 }
 
@@ -511,6 +556,7 @@ const struct retro_hw_render_context_negotiation_interface_vulkan* gfxVkNegotiat
 		.interface_type = RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
 		.interface_version = 2,
 		.get_application_info = negotiationApplication,
+		.create_instance = negotiationInstance,
 		.create_device2 = negotiationDevice,
 	};
 	negotiationApplicationInfo = application;
@@ -556,7 +602,13 @@ GfxDevice* gfxVkCreateLibretro(const struct retro_hw_render_interface_vulkan* fr
 			d->base.caps.fragmentStores = made[i].fragmentStores;
 			bool const state = !d->options.noDynamicState;
 			d->dynamicState = made[i].dynamicState && state, d->dynamicState2 = made[i].dynamicState2 && state;
-			d->dynamicBlend = made[i].dynamicBlend && state;
+			d->dynamicBlend = made[i].dynamicBlend && state, d->dynamicCore = made[i].dynamicCore;
+			// The instance's Vulkan version, if gfx created the instance too, for 1.3's dynamic
+			// rendering and VMA's memory budget.
+			d->apiVersion = made[i].version ? made[i].version : VK_API_VERSION_1_0;
+			d->memoryBudget = made[i].memoryBudget;
+			d->dynamicRendering = made[i].dynamicRendering && !d->options.noDynamicRendering;
+			d->localRead = made[i].localReads;
 		}
 	}
 	pthread_mutex_unlock(&madeLock);

@@ -1189,18 +1189,34 @@ static VkDevice feCreateDevice(VkPhysicalDevice gpu, void* opaque, const VkDevic
 	return create(gpu, info, NULL, &device) == VK_SUCCESS ? device : VK_NULL_HANDLE;
 }
 
-static void testLibretro(void) {
-	config = "libretro";
+static VkInstance feCreateInstance(void* opaque, const VkInstanceCreateInfo* info) {
+	(void) opaque;
+	PFN_vkCreateInstance create = (PFN_vkCreateInstance) fe.get(NULL, "vkCreateInstance");
+	VkInstance instance = VK_NULL_HANDLE;
+	return create(info, NULL, &instance) == VK_SUCCESS ? instance : VK_NULL_HANDLE;
+}
+
+// A frontend's device made by the core's negotiation, either on the frontend's own Vulkan 1.1 instance or
+// on the instance the negotiation makes, as RetroArch does. On the latter it gets what 1.3 makes core.
+static void testLibretro(bool coreInstance) {
+	config = coreInstance ? "libretro, the core's instance" : "libretro";
+	memset(&fe, 0, sizeof fe);
 	void* library = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
 	CHECK(library, "no libvulkan");
 	fe.get = (PFN_vkGetInstanceProcAddr) dlsym(library, "vkGetInstanceProcAddr");
 	PFN_vkCreateInstance createInstance = (PFN_vkCreateInstance) fe.get(NULL, "vkCreateInstance");
 	VkApplicationInfo const app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "gfx-test", 1, "frontend", 1, VK_API_VERSION_1_1 };
 	VkInstanceCreateInfo const info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, 0, NULL, 0, NULL };
-	CHECK(createInstance(&info, NULL, &fe.instance) == VK_SUCCESS, "no instance");
-
 	const struct retro_hw_render_context_negotiation_interface_vulkan* negotiation = gfxVkNegotiation(&app);
-	CHECK(negotiation->interface_version == 2 && negotiation->create_device2 && negotiation->get_application_info() == &app, "no negotiation");
+	CHECK(negotiation->interface_version == 2 && negotiation->create_device2 && negotiation->create_instance &&
+	          negotiation->get_application_info() == &app,
+	      "no negotiation");
+	if (coreInstance) {
+		fe.instance = negotiation->create_instance(fe.get, negotiation->get_application_info(), feCreateInstance, NULL);
+		CHECK(fe.instance, "the negotiation made no instance");
+	} else {
+		CHECK(createInstance(&info, NULL, &fe.instance) == VK_SUCCESS, "no instance");
+	}
 	struct retro_vulkan_context context;
 	CHECK(negotiation->create_device2(&context, fe.instance, VK_NULL_HANDLE, VK_NULL_HANDLE, fe.get, feCreateDevice, NULL), "no device made");
 	struct retro_hw_render_interface_vulkan const frontend = {
@@ -1223,8 +1239,11 @@ static void testLibretro(void) {
 	char error[256];
 	GfxDevice* d = gfxVkCreateLibretro(&frontend, &(struct GfxVkOptions) { .log = logged }, error, sizeof error);
 	CHECK(d, "no device on the frontend's: %s", error);
-	printf("[%s] %s: push descriptors %d, dynamic state %d, dynamic blend %d (asked for in the negotiation)\n", config, gfxCaps(d)->renderer,
-	       gfxCaps(d)->pushDescriptors, gfxCaps(d)->dynamicState, gfxCaps(d)->dynamicBlend);
+	printf("[%s] %s: push descriptors %d, dynamic state %d, dynamic blend %d, dynamic rendering %d (asked for in the negotiation)\n", config,
+	       gfxCaps(d)->renderer, gfxCaps(d)->pushDescriptors, gfxCaps(d)->dynamicState, gfxCaps(d)->dynamicBlend, gfxCaps(d)->dynamicRendering);
+	// No dynamic rendering on the frontend's own instance, because its Vulkan version isn't known. On the
+	// core's instance it's there if the GPU has 1.3.
+	CHECK(coreInstance || !gfxCaps(d)->dynamicRendering, "dynamic rendering on an instance of unknown Vulkan");
 	GfxReadback* r = gfxCreateReadback(d, 32 * 16 * 4);
 	GfxTexture* pictures[4];
 	for (int frame = 0; frame < 4; ++frame) {
@@ -1373,7 +1392,8 @@ int main(void) {
 	run("render passes, descriptor sets, dynamic state", true, true, false);
 	testCache();
 	testSwapchain();
-	testLibretro();
+	testLibretro(false);
+	testLibretro(true);
 	testFrontend();
 #ifdef GFX_TEST_GL
 	runGl("GLES", true);
