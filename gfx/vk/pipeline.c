@@ -352,7 +352,20 @@ VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState*
 	pthread_mutex_lock(&d->lock);
 	struct Pipe* pipe = *find(d, &key, hash);
 	if (pipe) {
-		// It was asked for ahead of time, so the worker thread may still be making it.
+		// If it was asked for ahead of time and hasn't been started, take it off the worker's queue and
+		// make it here, so a draw waits for its own pipeline and not for every one asked for before it.
+		for (int i = 0; pipe->status == PIPE_PENDING && i < d->jobCount; ++i) {
+			if (d->jobs[i] == pipe) {
+				memmove(&d->jobs[i], &d->jobs[i + 1], (size_t) (d->jobCount - i - 1) * sizeof *d->jobs);
+				--d->jobCount;
+				pthread_mutex_unlock(&d->lock);
+				VkPipeline const taken = make(d, pipe->program, &pipe->state, &pipe->layout, pipe->renderPass);
+				pthread_mutex_lock(&d->lock);
+				pipe->pipeline = taken, pipe->status = taken ? PIPE_READY : PIPE_FAILED;
+				pthread_cond_broadcast(&d->changed);
+			}
+		}
+		// If the worker thread is making it, wait for it.
 		while (pipe->status == PIPE_PENDING) {
 			pthread_cond_wait(&d->changed, &d->lock);
 		}
