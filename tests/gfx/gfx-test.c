@@ -24,6 +24,7 @@
 #include "fetch.frag.h"
 #include "fill.comp.h"
 #include "small.comp.h"
+#include "half.comp.h"
 #include "screen.vert.h"
 #include "textured.frag.h"
 
@@ -662,6 +663,44 @@ static void testSmallStorage(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyProgram(d, small);
 }
 
+// 16-bit integer and float arithmetic in a program, where the GPU has it.
+static void testSmallMath(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	(void) p;
+	if (!gfxCaps(d)->smallMath) {
+		return;
+	}
+	enum { WORDS = 256 };
+	GfxProgram* half = gfxCreateProgram(d, &(struct GfxProgramInfo) { .compute = GFX_CODE(half_comp), .bindings = { [0] = GFX_BIND_STORAGE },
+	                                                                   .name = "half" });
+	GfxBuffer* b = gfxCreateBuffer(d, &(struct GfxBufferInfo) { WORDS * 4, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+	CHECK(half && b, "no program or buffer: %s", gfxError(d));
+	if (!half || !b) {
+		return;
+	}
+	struct GfxState s = { 0 };
+	gfxUse(d, half, &s);
+	gfxBindBuffer(d, 0, (GfxRef) { b, 0 }, WORDS * 4);
+	gfxDispatch(d, WORDS / 64, 1, 1);
+	gfxReadBuffer(d, r, (GfxRef) { b, 0 }, WORDS * 4);
+	const uint32_t* words = gfxReadbackWait(d, r);
+	CHECK(words, "no readback");
+	for (uint32_t i = 0; words && i < WORDS; ++i) {
+		// Builds i / 4 + 0.5 as fp16, with an exponent and 10 bits of mantissa.
+		float m = (float) i * 0.25f + 0.5f;
+		int e = 0;
+		for (; m >= 2.0f; m *= 0.5f) {
+			++e;
+		}
+		for (; m < 1.0f; m *= 2.0f) {
+			--e;
+		}
+		uint32_t const bits = (uint32_t) (e + 15) << 10 | (uint32_t) ((m - 1.0f) * 1024.0f);
+		CHECK((words[i] & 0xFFFF) == i * 3 + 1 && words[i] >> 16 == bits, "word %u is 0x%08x, not 0x%04x%04x", i, words[i], bits, i * 3 + 1);
+	}
+	gfxDestroyBuffer(d, b);
+	gfxDestroyProgram(d, half);
+}
+
 static void testClearRect(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	(void) p;
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
@@ -941,14 +980,14 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	}
 	struct GfxCaps const* caps = gfxCaps(d);
 	printf("[%s] %s: dynamic rendering %d, push descriptors %d, dynamic state %d, dynamic blend %d, rasterization order %d, framebuffer fetch %d, "
-	       "8- and 16-bit storage %d\n",
+	       "8- and 16-bit storage %d, 16-bit arithmetic %d\n",
 	       config, caps->renderer, caps->dynamicRendering, caps->pushDescriptors, caps->dynamicState, caps->dynamicBlend, caps->rasterizationOrder,
-	       caps->framebufferFetch, caps->smallStorage);
+	       caps->framebufferFetch, caps->smallStorage, caps->smallMath);
 	struct Programs p;
 	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
-			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testSmallStorage, testClearRect, testCopies,
+			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testClearRect, testCopies,
 			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {

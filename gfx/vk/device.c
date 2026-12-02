@@ -88,8 +88,9 @@ struct Choice {
 	VkPhysicalDeviceExtendedDynamicState3FeaturesEXT state3;
 	VkPhysicalDevice8BitStorageFeatures bytes;
 	VkPhysicalDevice16BitStorageFeatures halves;
+	VkPhysicalDeviceShaderFloat16Int8Features arithmetic;
 	bool useFeatures2, pushDescriptors, memoryBudget, dynamicRendering, ordered, localReads;
-	bool dynamicState, dynamicState2, dynamicBlend, dynamicCore, smallStorage;
+	bool dynamicState, dynamicState2, dynamicBlend, dynamicCore, smallStorage, smallMath;
 	float priority;
 	VkDeviceQueueCreateInfo queues[2];
 	VkDeviceCreateInfo info;
@@ -193,6 +194,9 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	bool const small = p.apiVersion >= VK_API_VERSION_1_1 && hasExtension(list, count, VK_KHR_8BIT_STORAGE_EXTENSION_NAME) &&
 	                   hasExtension(list, count, VK_KHR_16BIT_STORAGE_EXTENSION_NAME);
 	bool const storageClass = hasExtension(list, count, VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME);
+	// 16-bit floats and integers in shader arithmetic. float16 and int8 are core in 1.2 and enabled through
+	// their extension, and int16 is in Vulkan 1.0. Adreno fits two of them in a register.
+	bool const math = p.apiVersion >= VK_API_VERSION_1_1 && hasExtension(list, count, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
 	free(list);
 
 	VkPhysicalDeviceFeatures has;
@@ -201,6 +205,7 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	c->features.vertexPipelineStoresAndAtomics = has.vertexPipelineStoresAndAtomics;
 	c->features.independentBlend = has.independentBlend;
 	c->features.sampleRateShading = has.sampleRateShading;
+	c->features.shaderInt16 = has.shaderInt16;
 
 	// Newer features are queried through features2, or on a Vulkan 1.0 GPU (some Adrenos) through the
 	// properties2 extension's version of it.
@@ -208,7 +213,7 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 	    instance, p.apiVersion >= VK_API_VERSION_1_1 ? "vkGetPhysicalDeviceFeatures2" : "vkGetPhysicalDeviceFeatures2KHR");
 	bool const wantDynamic = allowDynamic && p.apiVersion >= VK_API_VERSION_1_3 && version >= VK_API_VERSION_1_3;
 	bool const wantLocalRead = wantDynamic && order && localReadExtension;
-	if (features2 && (wantDynamic || order || stateExtension || state2Extension || state3Extension || small)) {
+	if (features2 && (wantDynamic || order || stateExtension || state2Extension || state3Extension || small || math)) {
 		// Ask what the GPU has, chaining only the structures its version or extensions know about.
 		VkPhysicalDeviceDynamicRenderingFeatures dynamic = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, NULL, VK_FALSE };
 		VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT ordered = {
@@ -220,6 +225,7 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 		VkPhysicalDeviceExtendedDynamicState3FeaturesEXT state3 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT };
 		VkPhysicalDevice8BitStorageFeatures bytes = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES };
 		VkPhysicalDevice16BitStorageFeatures halves = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES };
+		VkPhysicalDeviceShaderFloat16Int8Features arithmetic = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES };
 		void* query = NULL;
 #define CHAIN(want, s)       \
 	if (want) {              \
@@ -234,6 +240,7 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 		CHAIN(state3Extension, state3)
 		CHAIN(small, bytes)
 		CHAIN(small, halves)
+		CHAIN(math, arithmetic)
 #undef CHAIN
 		VkPhysicalDeviceFeatures2 all = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, query, { 0 } };
 		features2(gpu, &all);
@@ -293,6 +300,13 @@ static bool choose(VkInstance instance, PFN_vkGetInstanceProcAddr get, VkPhysica
 				c->extensions[c->extensionCount++] = VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME;
 			}
 			c->smallStorage = true;
+		}
+		if (math && arithmetic.shaderFloat16 && c->features.shaderInt16) {
+			c->arithmetic = (VkPhysicalDeviceShaderFloat16Int8Features) { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, .pNext = next,
+				                                                          .shaderFloat16 = VK_TRUE, .shaderInt8 = arithmetic.shaderInt8 };
+			next = &c->arithmetic;
+			c->extensions[c->extensionCount++] = VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME;
+			c->smallMath = true;
 		}
 		if (next) {
 			c->features2 = (VkPhysicalDeviceFeatures2) { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, next, c->features };
@@ -364,7 +378,7 @@ struct Made {
 	VkDevice device;
 	uint32_t version;  // the instance's Vulkan version, 0 if unknown
 	bool pushDescriptors, ordered, fragmentStores, dynamicState, dynamicState2, dynamicBlend, dynamicCore, memoryBudget, dynamicRendering, localReads;
-	bool smallStorage;
+	bool smallStorage, smallMath;
 };
 static struct Made made[8];
 static int madeNext;
@@ -374,7 +388,7 @@ static void remember(VkDevice device, uint32_t version, const struct Choice* c) 
 	pthread_mutex_lock(&madeLock);
 	made[madeNext] = (struct Made) { device, version, c->pushDescriptors, c->ordered, c->features.fragmentStoresAndAtomics,
 		                             c->dynamicState, c->dynamicState2, c->dynamicBlend, c->dynamicCore, c->memoryBudget, c->dynamicRendering, c->localReads,
-		                             c->smallStorage };
+		                             c->smallStorage, c->smallMath };
 	madeNext = (madeNext + 1) % (int) (sizeof made / sizeof *made);
 	pthread_mutex_unlock(&madeLock);
 }
@@ -490,6 +504,7 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 	d->base.caps.rasterizationOrder = c.ordered;
 	d->base.caps.fragmentStores = c.features.fragmentStoresAndAtomics;
 	d->base.caps.smallStorage = c.smallStorage;
+	d->base.caps.smallMath = c.smallMath;
 	d->own = true;
 	return true;
 }
@@ -638,6 +653,7 @@ GfxDevice* gfxVkCreateLibretro(const struct retro_hw_render_interface_vulkan* fr
 			d->dynamicRendering = made[i].dynamicRendering && !d->options.noDynamicRendering;
 			d->localRead = made[i].localReads;
 			d->base.caps.smallStorage = made[i].smallStorage;
+			d->base.caps.smallMath = made[i].smallMath;
 		}
 	}
 	pthread_mutex_unlock(&madeLock);

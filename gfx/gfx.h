@@ -87,6 +87,10 @@ struct GfxCaps {
 	// GL_EXT_shader_8bit_storage and _16bit_storage). Vulkan only, because SPIR-V that uses them has no
 	// GLSL for GL.
 	bool smallStorage;
+	// Programs can do arithmetic in 16-bit floats and integers (float16_t, int16_t and uint16_t, with
+	// GL_EXT_shader_explicit_arithmetic_types). Adreno fits two such values in one register, which can let
+	// more waves run. Vulkan only.
+	bool smallMath;
 };
 
 // GPU memory in bytes, for a renderer to choose its resolution and cache sizes by. used is what the
