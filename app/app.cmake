@@ -1,7 +1,7 @@
 # The standalone app (app/): a libretro core linked into an SDL2 program, with menus, netplay,
 # achievements and the rest. An emulator builds its own with
 #
-#   magulators_app(target DESCRIPTOR app.cmake SOURCES core and hooks .c files
+#   arculators_app(target DESCRIPTOR app.cmake SOURCES core and hooks .c files
 #                  INCLUDES the core's folders LIBS the core's libraries [ARCHIVE target]
 #                  [VULKAN_INCLUDE_DIR the folder containing vulkan/vulkan.h])
 #
@@ -10,13 +10,13 @@
 # archive reading when the core has one already; the app builds its own from deps/ otherwise. SDL2
 # comes from pkg-config, or SDL2_INCLUDE_DIR and SDL2_LIBRARY when given.
 
-set(MAGULATORS_APP_DIR ${CMAKE_CURRENT_LIST_DIR} CACHE INTERNAL "")
-set(MAGULATORS_DEPS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps CACHE INTERNAL "")
+set(ARCULATORS_APP_DIR ${CMAKE_CURRENT_LIST_DIR} CACHE INTERNAL "")
+set(ARCULATORS_DEPS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps CACHE INTERNAL "")
 
-function(magulators_app TARGET)
+function(arculators_app TARGET)
 	cmake_parse_arguments(ARG "" "DESCRIPTOR;ARCHIVE;VULKAN_INCLUDE_DIR" "SOURCES;INCLUDES;LIBS" ${ARGN})
-	set(app ${MAGULATORS_APP_DIR})
-	set(deps ${MAGULATORS_DEPS_DIR})
+	set(app ${ARCULATORS_APP_DIR})
+	set(deps ${ARCULATORS_DEPS_DIR})
 	if(NOT SDL2_LIBRARY)
 		find_package(PkgConfig REQUIRED)
 		pkg_check_modules(SDL2 REQUIRED sdl2)
@@ -27,21 +27,21 @@ function(magulators_app TARGET)
 	# RetroArch's archive reading, and RetroAchievements' library, which takes its MD5 from it.
 	set(archive ${ARG_ARCHIVE})
 	if(NOT archive)
-		set(archive magulators-archive)
-		if(NOT TARGET magulators-archive)
+		set(archive arculators-archive)
+		if(NOT TARGET arculators-archive)
 			file(GLOB_RECURSE ARCHIVE_SOURCES ${deps}/libretro-common/*.c ${deps}/7zip/*.c)
-			add_library(magulators-archive STATIC ${ARCHIVE_SOURCES})
-			target_include_directories(magulators-archive PUBLIC ${deps}/libretro-common/include PRIVATE ${deps})
-			target_compile_definitions(magulators-archive PRIVATE HAVE_ZLIB HAVE_7ZIP)
-			target_compile_options(magulators-archive PRIVATE -w -O2)
+			add_library(arculators-archive STATIC ${ARCHIVE_SOURCES})
+			target_include_directories(arculators-archive PUBLIC ${deps}/libretro-common/include PRIVATE ${deps})
+			target_compile_definitions(arculators-archive PRIVATE HAVE_ZLIB HAVE_7ZIP)
+			target_compile_options(arculators-archive PRIVATE -w -O2)
 		endif()
 	endif()
-	if(NOT TARGET magulators-rcheevos)
+	if(NOT TARGET arculators-rcheevos)
 		file(GLOB_RECURSE RCHEEVOS_SOURCES ${deps}/rcheevos/src/*.c)
-		add_library(magulators-rcheevos STATIC ${RCHEEVOS_SOURCES})
-		target_include_directories(magulators-rcheevos PUBLIC ${deps}/rcheevos/include ${deps}/rcheevos/src)
-		target_link_libraries(magulators-rcheevos PRIVATE ${archive})
-		target_compile_options(magulators-rcheevos PRIVATE -w -O2)
+		add_library(arculators-rcheevos STATIC ${RCHEEVOS_SOURCES})
+		target_include_directories(arculators-rcheevos PUBLIC ${deps}/rcheevos/include ${deps}/rcheevos/src)
+		target_link_libraries(arculators-rcheevos PRIVATE ${archive})
+		target_compile_options(arculators-rcheevos PRIVATE -w -O2)
 	endif()
 
 	# The fonts as C arrays.
@@ -125,11 +125,11 @@ function(magulators_app TARGET)
 		set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME ${APP_ID})
 	endif()
 	target_include_directories(${TARGET} PRIVATE ${app} ${ARG_INCLUDES} ${SDL2_INCLUDE_DIR} ${out})
-	target_link_libraries(${TARGET} ${ARG_LIBS} magulators-libretro magulators-rcheevos ${archive} ${SDL2_LIBRARY} m z ${CMAKE_DL_LIBS})
+	target_link_libraries(${TARGET} ${ARG_LIBS} arculators-libretro arculators-rcheevos ${archive} ${SDL2_LIBRARY} m z ${CMAKE_DL_LIBS})
 	target_compile_options(${TARGET} PRIVATE -O2)
 	# Load the platform's Vulkan driver at runtime, using the core's vendored API headers.
 	if(ARG_VULKAN_INCLUDE_DIR)
-		target_compile_definitions(${TARGET} PRIVATE MAGULATORS_APP_VULKAN)
+		target_compile_definitions(${TARGET} PRIVATE ARCULATORS_APP_VULKAN)
 		target_include_directories(${TARGET} PRIVATE ${ARG_VULKAN_INCLUDE_DIR})
 	endif()
 	# The callback test keeps only its frame path; the rest of the app is discarded.

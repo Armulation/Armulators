@@ -15,9 +15,9 @@ out=$root/build-appimage
 mkdir -p "$out"
 cmake -DDESCRIPTOR="$root/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.cmake"
 . "$out/app.sh"
-docker build -q -t magulators-appimage "$here" > /dev/null
+docker build -q -t arculators-appimage "$here" > /dev/null
 docker run --rm -u "$(id -u):$(id -g)" -v "$root:/src" -w /src -e APP_ID="$APP_ID" -e OPTION="$APP_BUILD_OPTION" \
-	-e TARGET="$APP_BUILD_TARGET" -e ARGS="$APP_BUILD_ARGS" -e TOOLCHAIN="/src/${here#"$root"/}/aarch64.cmake" magulators-appimage sh -c '
+	-e TARGET="$APP_BUILD_TARGET" -e ARGS="$APP_BUILD_ARGS" -e TOOLCHAIN="/src/${here#"$root"/}/aarch64.cmake" arculators-appimage sh -c '
 	set -e
 	for arch in x86_64 aarch64; do
 		toolchain=

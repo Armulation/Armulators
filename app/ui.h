@@ -2,8 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
-#ifndef MAGGBA_FRONTEND_UI_H
-#define MAGGBA_FRONTEND_UI_H
+#ifndef ARCGBA_FRONTEND_UI_H
+#define ARCGBA_FRONTEND_UI_H
 
 // What ui.c, which draws the menus and moves through them, and menus.c, which builds them, share.
 

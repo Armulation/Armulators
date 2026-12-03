@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// maggba: the libretro core linked into an SDL2 program, with a window, sound, the keyboard, game
+// arcgba: the libretro core linked into an SDL2 program, with a window, sound, the keyboard, game
 // controllers and the mouse. A game is named on the command line, dropped on the window or picked
 // from the menu.
 
@@ -134,7 +134,7 @@ static void makeDirectories(const char* path) {
 	mkdir(partial, 0755);
 }
 
-// maggba's folder under the XDG base directory xdg names, or under fallback in the home folder.
+// arcgba's folder under the XDG base directory xdg names, or under fallback in the home folder.
 static void dataDirectory(char* out, const char* xdg, const char* fallback, const char* leaf) {
 	const char* base = getenv(xdg);
 	if (base && *base) {
@@ -268,7 +268,7 @@ static bool savesBesideGames(void) {
 	return !strcmp(settings.saveFolder, "beside") || (!settings.saveFolder[0] && onRocknix());
 }
 
-// Save Manager's folders, from the app's own settings, as retroarch.cfg's are in RetroArch: magGBA's
+// Save Manager's folders, from the app's own settings, as retroarch.cfg's are in RetroArch: arcGBA's
 // save folder and a typed one, and the game folders, first when saves are kept in each game's folder.
 static void tellSaveFolders(void) {
 	const char* const chosen = settings.saveFolder;
@@ -452,7 +452,7 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
-	case MAGULATORS_ENVIRONMENT_VULKAN_SHARING:
+	case ARCULATORS_ENVIRONMENT_VULKAN_SHARING:
 		return hwVulkanEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
 		return true;
@@ -2270,7 +2270,7 @@ int main(int argc, char** argv) {
 	bool host = false;
 	const char* hostLink = NULL;
 #ifdef __ANDROID__
-	// On Android, maggba's folder is at the shared storage's top, where a file manager reaches it, and
+	// On Android, arcgba's folder is at the shared storage's top, where a file manager reaches it, and
 	// the game list starts there.
 	const char* const shared = !access("/storage/emulated/0", R_OK) || !getenv("EXTERNAL_STORAGE") ? "/storage/emulated/0" : getenv("EXTERNAL_STORAGE");
 	setenv("HOME", shared, 1);
