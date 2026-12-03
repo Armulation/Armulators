@@ -552,6 +552,7 @@ void gglTextureBound(struct GglDev* d, GLuint name);
 void gglBindingsForget(struct GglDev* d);
 void gglBindingsForgetTexture(struct GglDev* d, GLuint name);
 void gglBindingsForgetBuffer(struct GglDev* d, GLuint name);
+void gglRefsForget(struct GglDev* d, const struct GglBuf* b);
 void gglFramebuffersForget(struct GglDev* d, struct GglTex* t);
 void gglFramebuffersFree(struct GglDev* d);
 GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info);

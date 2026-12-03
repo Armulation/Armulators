@@ -1031,6 +1031,29 @@ void gglBindingsForgetBuffer(struct GglDev* d, GLuint name) {
 	}
 }
 
+// A buffer or stream block going away stops being what the next draws use, as on Vulkan. A draw that
+// binds no vertices still looks at the vertex buffer, and the push constants are only streamed again
+// when they change, so either could otherwise reach freed memory.
+void gglRefsForget(struct GglDev* d, const struct GglBuf* b) {
+	const GfxBuffer* const buffer = (const GfxBuffer*) b;
+	for (int i = 0; i < GFX_BINDINGS_MAX; ++i) {
+		if (d->slots[i].ref.buffer == buffer) {
+			d->slots[i].ref = (GfxRef) { 0 };
+			d->slots[i].size = 0;
+		}
+	}
+	if (d->vertices.buffer == buffer) {
+		d->vertices = (GfxRef) { 0 };
+	}
+	if (d->indices.buffer == buffer) {
+		d->indices = (GfxRef) { 0 };
+	}
+	if (d->pushRef.buffer == buffer) {
+		d->pushRef = (GfxRef) { 0 };
+		d->pushSent = false;
+	}
+}
+
 void gglTextureBound(struct GglDev* d, GLuint name) {
 	if (d->activeUnit >= 0) {
 		d->unitTexture[d->activeUnit] = name;

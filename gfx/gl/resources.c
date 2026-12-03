@@ -143,6 +143,7 @@ static struct GglBuf* streamBlock(struct GglDev* d, size_t size) {
 }
 
 static void blockFree(struct GglDev* d, struct GglBuf* b) {
+	gglRefsForget(d, b);
 	gglBindingsForgetBuffer(d, b->name);
 	if (b->persistent) {
 		d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
@@ -305,6 +306,7 @@ void gglBufferFree(struct GglDev* d, struct GglBuf* b) {
 	} else {
 		free(b->mapped);
 	}
+	gglRefsForget(d, b);
 	gglBindingsForgetBuffer(d, b->name);
 	d->gl.DeleteBuffers(1, &b->name);
 	d->used -= b->size;
