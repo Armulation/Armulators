@@ -7,7 +7,7 @@ target_compile_options(gfx-test PRIVATE -Wall -Wextra)
 target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../libretro)
 target_link_libraries(gfx-test armulators-gfx ${CMAKE_DL_LIBS})
 armulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp
-	shaders/fetch.frag shaders/half.comp shaders/gather.frag shaders/coord.frag shaders/pairs.frag
+	shaders/fetch.frag shaders/half.comp shaders/wide.comp shaders/gather.frag shaders/coord.frag shaders/pairs.frag
 	shaders/depth.vert shaders/empty.frag shaders/points.comp shaders/points.vert shaders/points.frag)
 # points.frag a second time as fetch_points.frag.h, reading the pixel it draws over
 armulators_spirv(gfx-test shaders/points.frag DEFINES FETCH PREFIX fetch_)

@@ -26,6 +26,7 @@
 #include "fill.comp.h"
 #include "small.comp.h"
 #include "half.comp.h"
+#include "wide.comp.h"
 #include "gather.frag.h"
 #include "pairs.frag.h"
 #include "points.comp.h"
@@ -893,6 +894,43 @@ static void testSmallMath(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyProgram(d, half);
 }
 
+// atomicMax and atomicAdd on 64-bit words in a storage buffer, where the GPU has them.
+static void testAtomics64(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	(void) p;
+	if (!gfxCaps(d)->atomics64) {
+		return;
+	}
+	enum { INVOCATIONS = 256 };
+	GfxProgram* wide = gfxCreateProgram(d, &(struct GfxProgramInfo) { .compute = GFX_CODE(wide_comp), .bindings = { [0] = GFX_BIND_STORAGE },
+	                                                                   .name = "wide" });
+	GfxBuffer* b = gfxCreateBuffer(d, &(struct GfxBufferInfo) { 5 * 8, GFX_BUFFER_STORAGE, GFX_MEMORY_GPU });
+	CHECK(wide && b, "no program or buffer: %s", gfxError(d));
+	if (!wide || !b) {
+		return;
+	}
+	uint64_t want[5] = { 0 };
+	for (uint32_t i = 0; i < INVOCATIONS; ++i) {
+		uint64_t const value = (uint64_t) (i / 64) << 32 | (uint32_t) (i * 2654435761u);
+		want[i % 4] = value > want[i % 4] ? value : want[i % 4];
+		want[4] += 0x80000001u;
+	}
+	gfxUpdateBuffer(d, b, 0, (const uint64_t[5]) { 0 }, 5 * 8);
+	struct GfxState s = { 0 };
+	gfxUse(d, wide, &s);
+	gfxBindBuffer(d, 0, (GfxRef) { b, 0 }, 5 * 8);
+	gfxDispatch(d, INVOCATIONS / 64, 1, 1);
+	gfxReadBuffer(d, r, (GfxRef) { b, 0 }, 5 * 8);
+	const uint8_t* got = gfxReadbackWait(d, r);
+	CHECK(got, "no readback");
+	for (int i = 0; got && i < 5; ++i) {
+		uint64_t word;
+		memcpy(&word, got + 8 * i, 8);
+		CHECK(word == want[i], "word %d is 0x%016llx, not 0x%016llx", i, (unsigned long long) word, (unsigned long long) want[i]);
+	}
+	gfxDestroyBuffer(d, b);
+	gfxDestroyProgram(d, wide);
+}
+
 static void testClearRect(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	(void) p;
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
@@ -1172,14 +1210,14 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	}
 	struct GfxCaps const* caps = gfxCaps(d);
 	printf("[%s] %s: dynamic rendering %d, push descriptors %d, dynamic state %d, dynamic blend %d, rasterization order %d, framebuffer fetch %d, "
-	       "8- and 16-bit storage %d, 16-bit arithmetic %d\n",
+	       "8- and 16-bit storage %d, 16-bit arithmetic %d, 64-bit atomics %d\n",
 	       config, caps->renderer, caps->dynamicRendering, caps->pushDescriptors, caps->dynamicState, caps->dynamicBlend, caps->rasterizationOrder,
-	       caps->framebufferFetch, caps->smallStorage, caps->smallMath);
+	       caps->framebufferFetch, caps->smallStorage, caps->smallMath, caps->atomics64);
 	struct Programs p;
 	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
-			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
+			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testAtomics64, testGather, testClearRect, testCopies,
 			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {

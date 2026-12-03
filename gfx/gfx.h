@@ -93,6 +93,9 @@ struct GfxCaps {
 	// GL_EXT_shader_explicit_arithmetic_types). Adreno fits two such values in one register, which can let
 	// more waves run. Vulkan only.
 	bool smallMath;
+	// Programs can do atomic operations on 64-bit integers in storage buffers (uint64_t with
+	// GL_EXT_shader_atomic_int64: shaderInt64 and shaderBufferInt64Atomics). Vulkan only.
+	bool atomics64;
 };
 
 // GPU memory in bytes, for a renderer to choose its resolution and cache sizes by. used is what the
