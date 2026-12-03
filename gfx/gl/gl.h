@@ -89,7 +89,7 @@ enum {
 	GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS = 0x90DA,
 	GL_TIME_ELAPSED = 0x88BF, GL_TIMESTAMP = 0x8E28, GL_QUERY_COUNTER_BITS = 0x8864, GL_QUERY_RESULT = 0x8866,
 	GL_QUERY_RESULT_AVAILABLE = 0x8867, GL_GPU_DISJOINT = 0x8FBB,
-	GL_READ_WRITE = 0x88BA,
+	GL_READ_WRITE = 0x88BA, GL_IMPLEMENTATION_COLOR_READ_TYPE = 0x8B9A, GL_IMPLEMENTATION_COLOR_READ_FORMAT = 0x8B9B,
 	GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242, GL_DEBUG_TYPE_ERROR = 0x824C, GL_DEBUG_TYPE_PERFORMANCE = 0x8250,
 	GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B,
 };
@@ -359,10 +359,10 @@ struct GglReadback {
 	uint8_t* data;
 	GLsync fence;
 	// How the data came back, for turning it into the texture's bytes: the texture's format, the pixel
-	// count, and whether it's a buffer's bytes that are used as they are.
+	// count, and whether the bytes are used as they are (a buffer's, or a texture read in its own layout).
 	enum GfxFormat format;
 	int pixels;
-	bool fromBuffer, ready, swizzled;
+	bool fromBuffer, asStored, ready, swizzled;
 	struct GglReadback *prev, *next;
 };
 
@@ -387,6 +387,8 @@ struct GglDev {
 	struct GglFunctions gl;
 	struct GfxGlOptions options;
 	bool es, compute, baseVertex, bufferStorage;
+	// Whether GLES reads each integer format in its own layout (0: not asked yet, 1: yes, 2: no).
+	uint8_t readsAsStored[GFX_FORMATS];
 	int version;
 	GLint uniformAlign, storageAlign;
 	// The driver's debug messages (options.debug): how many were errors, each text seen (by its hash) with

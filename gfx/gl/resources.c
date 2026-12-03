@@ -765,6 +765,35 @@ static GLenum readType(enum GfxFormat format, GLenum* glFormat, int* bytes) {
 	}
 }
 
+// An integer texture read in its own layout, where GL takes it: 2 bytes a pixel for R16UI, where the
+// RGBA_INTEGER that GLES always takes is 16, with a pass over every pixel to unpack them. Desktop GL reads
+// any layout; GLES the one the bound framebuffer's implementation format names, asked once a format.
+static bool readsAsStored(struct GglDev* d, enum GfxFormat format, GLenum* glFormat, GLenum* type) {
+	switch (format) {
+	case GFX_FORMAT_R16UI:
+		*glFormat = GL_RED_INTEGER, *type = GL_UNSIGNED_SHORT;
+		break;
+	case GFX_FORMAT_R32UI:
+		*glFormat = GL_RED_INTEGER, *type = GL_UNSIGNED_INT;
+		break;
+	case GFX_FORMAT_RG32UI:
+		*glFormat = GL_RG_INTEGER, *type = GL_UNSIGNED_INT;
+		break;
+	default:
+		return false;
+	}
+	if (!d->es) {
+		return true;
+	}
+	if (!d->readsAsStored[format]) {
+		GLint f = 0, t = 0;
+		d->gl.GetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &f);
+		d->gl.GetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &t);
+		d->readsAsStored[format] = (GLenum) f == *glFormat && (GLenum) t == *type ? 1 : 2;
+	}
+	return d->readsAsStored[format] == 1;
+}
+
 void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* texture, int x, int y, int width, int height) {
 	struct GglDev* d = GGL(device);
 	struct GglReadback* r = (struct GglReadback*) readback;
@@ -778,10 +807,13 @@ void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* textur
 		return;
 	}
 	gglSync(d);
-	GLenum format;
-	int bytes;
-	GLenum const type = readType(t->format, &format, &bytes);
 	gglTextureFramebuffer(d, t);
+	GLenum format, type;
+	int bytes = gfxFormatBytes(t->format);
+	bool const asStored = readsAsStored(d, t->format, &format, &type);
+	if (!asStored) {
+		type = readType(t->format, &format, &bytes);
+	}
 	packRoom(d, r, GL_PIXEL_PACK_BUFFER, (size_t) width * (size_t) height * (size_t) bytes);
 	d->gl.ReadPixels(x, y, width, height, format, type, NULL);
 	d->gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -790,7 +822,7 @@ void gglReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* textur
 		d->gl.DeleteSync(r->fence);
 	}
 	r->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-	r->format = t->format, r->pixels = width * height, r->fromBuffer = false, r->got = got, r->ready = false;
+	r->format = t->format, r->pixels = width * height, r->fromBuffer = false, r->asStored = asStored, r->got = got, r->ready = false;
 	r->swizzled = t->swizzled;
 }
 
@@ -811,7 +843,7 @@ void gglReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t 
 		d->gl.DeleteSync(r->fence);
 	}
 	r->fence = d->gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-	r->fromBuffer = true, r->got = size, r->ready = false;
+	r->fromBuffer = true, r->asStored = false, r->got = size, r->ready = false;
 }
 
 static uint16_t half(float f) {
@@ -904,10 +936,10 @@ const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback) {
 	GLenum const target = r->fromBuffer ? GL_COPY_READ_BUFFER : GL_PIXEL_PACK_BUFFER;
 	GLenum format;
 	int bytes = 1;
-	if (!r->fromBuffer) {
+	if (!r->fromBuffer && !r->asStored) {
 		readType(r->format, &format, &bytes);
 	}
-	size_t const mapped = r->fromBuffer ? r->got : (size_t) r->pixels * (size_t) bytes;
+	size_t const mapped = r->fromBuffer || r->asStored ? r->got : (size_t) r->pixels * (size_t) bytes;
 	d->gl.BindBuffer(target, r->pack);
 	const uint8_t* in = d->gl.MapBufferRange(target, 0, (GLsizeiptr) mapped, GL_MAP_READ_BIT);
 	if (!in) {
@@ -915,7 +947,7 @@ const void* gglReadbackWait(GfxDevice* device, GfxReadback* readback) {
 		gfxFail(device, "a readback that couldn't be mapped");
 		return NULL;
 	}
-	if (r->fromBuffer) {
+	if (r->fromBuffer || r->asStored) {
 		memcpy(r->data, in, r->got);
 	} else {
 		unpack(r, in);
