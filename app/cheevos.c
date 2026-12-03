@@ -4,7 +4,7 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
 // RetroAchievements, through their rcheevos library (libretro/deps/rcheevos). It talks to
-// retroachievements.org with the system's libcurl, loaded when first needed so arcgba runs without
+// retroachievements.org with the system's libcurl, loaded when first needed so maggba runs without
 // it, or on Android through Android's own HTTPS, on a thread of its own; the answers are handed to
 // rcheevos on the main thread. Only the login token is kept, never the password.
 
@@ -167,7 +167,7 @@ static void fetch(struct Job* job) {
 
 #else
 
-// On Android, the app's Java helper (android/java/org/arcgba/app/Http.java) makes the requests. Its
+// On Android, the app's Java helper (android/java/org/maggba/app/Http.java) makes the requests. Its
 // class is found on the main thread, as the worker's thread can't find the app's classes by name.
 static jclass http;
 static jmethodID httpFetch;

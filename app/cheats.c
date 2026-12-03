@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// Cheats, a file for each game in ~/.local/share/arcgba/cheats, in RetroArch's .cht form, so its
+// Cheats, a file for each game in ~/.local/share/maggba/cheats, in RetroArch's .cht form, so its
 // cheat files work here too: cheats = N, then cheatI_desc, cheatI_code and cheatI_enable, and for a
 // code with XX or ?? in it, cheatI_fill, the hex digits that go there (which RetroArch passes over).
 

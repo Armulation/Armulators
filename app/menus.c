@@ -1616,7 +1616,7 @@ static void addSettingsPages(void) {
 }
 
 // Saves and Folders: where games, BIOS files, saves, states and screenshots are. Each folder's row
-// opens its choices: Auto, arcGBA's own, for saves In Game Folder, or a folder typed in.
+// opens its choices: Auto, magGBA's own, for saves In Game Folder, or a folder typed in.
 enum { FOLDER_GAMES, FOLDER_SYSTEMS, FOLDER_BIOS = FOLDER_SYSTEMS + CONSOLES, FOLDER_SAVES, FOLDER_STATES, FOLDER_SHOTS, FOLDERS };
 static struct {
 	const char* label;
@@ -1687,7 +1687,7 @@ static void folderTyped(const char* text) {
 static void folderPick(int kind, int delta);
 
 #ifdef __ANDROID__
-// Android's folder picker (Arcgba.java), for the folder shown; its answer is polled as the menus draw.
+// Android's folder picker (Maggba.java), for the folder shown; its answer is polled as the menus draw.
 static bool pickerOpen;
 static int pickerFolder;
 
@@ -1746,7 +1746,7 @@ void folderPickerPoll(void) {
 }
 #endif
 
-// A choice on a folder's page: 0 Auto, 1 arcGBA's, 3 typed in, 4 from Android's picker, 5 in the game's
+// A choice on a folder's page: 0 Auto, 1 magGBA's, 3 typed in, 4 from Android's picker, 5 in the game's
 // folder (saves).
 static void folderPick(int kind, int delta) {
 	if (delta) {
