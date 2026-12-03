@@ -115,7 +115,16 @@ std::string translate(const uint32_t* words, size_t count, bool es, bool newer, 
 		glsl.set_name(r.base_type_id, "gfx_push");
 		add("p");
 	}
-	// A subpass input isn't bound to anything: the output is read where the fragment is.
+	// A subpass input isn't bound to anything: the output is read where the fragment is. SPIRV-Cross finds
+	// the color output by its location, and takes a built-in output with no location, such as gl_FragDepth,
+	// for location 0. It would then read the fragment's depth as the target's color, and declare it as an
+	// output of its own, which a strict compiler such as Mali's rejects. Giving the built-ins a location no
+	// output has keeps them out of it, and they aren't declared.
+	for (const BuiltInResource& r : resources.builtin_outputs) {
+		if (!resources.subpass_inputs.empty()) {
+			glsl.set_decoration(r.resource.id, spv::DecorationLocation, 0x7FFFFFFF);
+		}
+	}
 	for (const Resource& r : resources.subpass_inputs) {
 		uint32_t const index = glsl.get_decoration(r.id, spv::DecorationInputAttachmentIndex);
 		glsl.remap_ext_framebuffer_fetch(index, index, true);
