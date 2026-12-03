@@ -399,6 +399,12 @@ static pthread_mutex_t madeLock = PTHREAD_MUTEX_INITIALIZER;
 
 static void remember(VkDevice device, uint32_t version, const struct Choice* c) {
 	pthread_mutex_lock(&madeLock);
+	// A destroyed device's handle can come back for a new one, so an older entry with it has to go.
+	for (size_t i = 0; i < sizeof made / sizeof *made; ++i) {
+		if (made[i].device == device) {
+			made[i] = (struct Made) { 0 };
+		}
+	}
 	made[madeNext] = (struct Made) { device, version, c->pushDescriptors, c->ordered, c->features.fragmentStoresAndAtomics,
 		                             c->dynamicState, c->dynamicState2, c->dynamicBlend, c->dynamicCore, c->memoryBudget, c->dynamicRendering, c->localReads,
 		                             c->smallStorage, c->smallMath, c->atomics64 };
