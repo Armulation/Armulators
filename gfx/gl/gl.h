@@ -202,6 +202,7 @@ enum {
 	X(void, BindImageTexture, (GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format)) \
 	X(void, TexStorage2D, (GLenum target, GLsizei levels, GLenum format, GLsizei width, GLsizei height))                      \
 	X(void, InvalidateFramebuffer, (GLenum target, GLsizei count, const GLenum* attachments))                                 \
+	X(void, InvalidateSubFramebuffer, (GLenum target, GLsizei count, const GLenum* attachments, GLint x, GLint y, GLsizei w, GLsizei h)) \
 	X(void, DrawElementsBaseVertex, (GLenum mode, GLsizei count, GLenum type, const void* indices, GLint base))                \
 	X(void, BufferStorage, (GLenum target, GLsizeiptr size, const void* data, GLbitfield flags))                              \
 	X(void, DebugMessageCallback, (GLDEBUGPROC callback, const void* user))                                                   \
@@ -411,6 +412,10 @@ struct GglDev {
 	GLuint passFramebuffer;
 	int passWidth, passHeight;
 	struct GfxPass pass;
+	// The part of the targets the pass works in (GfxPass.area: x, y, width, height), and whether that's
+	// less than all of them.
+	int passArea[4];
+	bool passPart;
 
 	// What the next draws use.
 	struct GglProg* program;
@@ -515,6 +520,8 @@ void gglFinish(GfxDevice* device);
 // commands.c
 void gglProgramFree(struct GglDev* d, struct GglProg* p);
 void gglPassRestore(struct GglDev* d);
+// Resolves a rectangle of a multisampled texture into another, for a pass's resolve and gfxResolveTexture.
+void gglResolveRect(struct GglDev* d, struct GglTex* to, struct GglTex* from, const int rect[4]);
 // Call after something (an upload) binds a texture to GL_TEXTURE_2D on the active unit, so the units'
 // bindings are known again.
 void gglTextureBound(struct GglDev* d, GLuint name);

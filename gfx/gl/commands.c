@@ -504,7 +504,7 @@ void gglFramebuffersForget(struct GglDev* d, struct GglTex* t) {
 		}
 		if (f->name && uses) {
 			if (d->passOpen && d->passFramebuffer == f->name) {
-				d->passOpen = false;
+				d->passOpen = false, d->passPart = false;
 			}
 			d->gl.DeleteFramebuffers(1, &f->name);
 			memset(f, 0, sizeof *f);
@@ -602,9 +602,21 @@ static GLint rowsAt(const struct GglDev* d, GLint y, GLint height) {
 	return d->passFlip ? d->passHeight - y - height : y;
 }
 
+// Sets GL's scissor to the rectangle within the pass's area. As on Vulkan, nothing outside the area is
+// kept.
+static void scissorIn(struct GglDev* d, int x, int y, int width, int height) {
+	if (d->passPart) {
+		int const* a = d->passArea;
+		int const x1 = x + width < a[0] + a[2] ? x + width : a[0] + a[2], y1 = y + height < a[1] + a[3] ? y + height : a[1] + a[3];
+		x = x > a[0] ? x : a[0], y = y > a[1] ? y : a[1];
+		width = x1 > x ? x1 - x : 0, height = y1 > y ? y1 - y : 0;
+	}
+	d->gl.Scissor(x, rowsAt(d, y, height), width, height);
+}
+
 static void viewportAndScissor(struct GglDev* d) {
 	d->gl.Viewport(d->viewport[0], rowsAt(d, d->viewport[1], d->viewport[3]), d->viewport[2], d->viewport[3]);
-	d->gl.Scissor(d->scissor[0], rowsAt(d, d->scissor[1], d->scissor[3]), d->scissor[2], d->scissor[3]);
+	scissorIn(d, d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
 }
 
 // The name GL takes for a color attachment to discard. The window's own (framebuffer 0) is GL_COLOR.
@@ -627,8 +639,29 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	if (!framebuffer(d, pass, &name)) {
 		return;
 	}
+	// A resolve must have one sample and its multisampled target's format and size, and not be an integer
+	// format.
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		struct GglTex *r = GGL_TEX(pass->resolves[c]), *t = GGL_TEX(pass->colors[c].texture);
+		if (r && (!t || t->samples < 2 || r->samples > 1 || r->format != t->format || gglFormat(t->format).integer || r->width < t->width ||
+		          r->height < t->height || (r->usage & GFX_TEXTURE_TRANSIENT))) {
+			gfxFail(device, "a resolve is a target of one sample, of its multisampled color target's format (not an integer one) and size");
+			return;
+		}
+	}
 	d->passOpen = true, d->passFramebuffer = name, d->pass = *pass;
 	d->passWidth = first->width, d->passHeight = first->height, d->passFlip = first->bottomUp;
+	// The part of the targets the pass works in: all of them, or the part inside its area.
+	d->passArea[0] = d->passArea[1] = 0, d->passArea[2] = d->passWidth, d->passArea[3] = d->passHeight;
+	d->passPart = false;
+	if (pass->area[2] > 0 && pass->area[3] > 0) {
+		int const x0 = pass->area[0] > 0 ? pass->area[0] : 0, y0 = pass->area[1] > 0 ? pass->area[1] : 0;
+		int const x1 = pass->area[0] + pass->area[2] < d->passWidth ? pass->area[0] + pass->area[2] : d->passWidth;
+		int const y1 = pass->area[1] + pass->area[3] < d->passHeight ? pass->area[1] + pass->area[3] : d->passHeight;
+		d->passArea[0] = x0, d->passArea[1] = y0, d->passArea[2] = x1 > x0 ? x1 - x0 : 0, d->passArea[3] = y1 > y0 ? y1 - y0 : 0;
+		d->passPart = x0 > 0 || y0 > 0 || x1 < d->passWidth || y1 < d->passHeight;
+	}
+	int const* area = d->passArea;
 	// Targets that aren't loaded are discarded first, so a tiler needn't load them, and then cleared.
 	GLenum discard[GFX_TARGETS_MAX + 1];
 	int discards = 0;
@@ -640,10 +673,17 @@ void gglBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	if (pass->depth.texture && pass->depth.load != GFX_LOAD) {
 		discard[discards++] = GGL_TEX(pass->depth.texture)->format == GFX_FORMAT_DEPTH_STENCIL ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
 	}
-	if (discards && d->gl.InvalidateFramebuffer) {
+	if (discards && !d->passPart && d->gl.InvalidateFramebuffer) {
 		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
+	} else if (discards && d->passPart && d->gl.InvalidateSubFramebuffer) {
+		d->gl.InvalidateSubFramebuffer(GL_FRAMEBUFFER, discards, discard, area[0], rowsAt(d, area[1], area[3]), area[2], area[3]);
 	}
-	d->gl.Disable(GL_SCISSOR_TEST);
+	// Clear only inside the area.
+	if (d->passPart) {
+		d->gl.Scissor(area[0], rowsAt(d, area[1], area[3]), area[2], area[3]);
+	} else {
+		d->gl.Disable(GL_SCISSOR_TEST);
+	}
 	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
 		if (pass->colors[c].texture && pass->colors[c].load == GFX_CLEAR) {
 			d->gl.ColorMask(1, 1, 1, 1);
@@ -678,6 +718,12 @@ void gglEndPass(GfxDevice* device) {
 	if (!d->passOpen) {
 		return;
 	}
+	// Resolve inside the area, before a discarded multisampled target is lost.
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		if (d->pass.resolves[c]) {
+			gglResolveRect(d, GGL_TEX(d->pass.resolves[c]), GGL_TEX(d->pass.colors[c].texture), d->passArea);
+		}
+	}
 	GLenum discard[GFX_TARGETS_MAX + 1];
 	int discards = 0;
 	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
@@ -691,7 +737,7 @@ void gglEndPass(GfxDevice* device) {
 	if (discards && d->gl.InvalidateFramebuffer) {
 		d->gl.InvalidateFramebuffer(GL_FRAMEBUFFER, discards, discard);
 	}
-	d->passOpen = false;
+	d->passOpen = false, d->passPart = false;
 	d->gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
@@ -714,7 +760,7 @@ void gglScissor(GfxDevice* device, int x, int y, int width, int height) {
 	}
 	width = width > 0 ? width : 0, height = height > 0 ? height : 0;
 	d->scissor[0] = x, d->scissor[1] = y, d->scissor[2] = width, d->scissor[3] = height;
-	d->gl.Scissor(x, rowsAt(d, y, height), width, height);
+	scissorIn(d, x, y, width, height);
 }
 
 void gglBlendColor(GfxDevice* device, const float color[4]) {
@@ -741,7 +787,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		gfxFail(device, "a clear outside a pass");
 		return;
 	}
-	d->gl.Scissor(x, rowsAt(d, y, height), width, height);
+	scissorIn(d, x, y, width, height);
 	if (target == GFX_CLEAR_STENCIL) {
 		struct GglTex* t = GGL_TEX(d->pass.depth.texture);
 		if (!t || t->format != GFX_FORMAT_DEPTH_STENCIL) {
@@ -769,7 +815,7 @@ void gglClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 			d->gl.ClearBufferfv(GL_COLOR, target, value);
 		}
 	}
-	d->gl.Scissor(d->scissor[0], rowsAt(d, d->scissor[1], d->scissor[3]), d->scissor[2], d->scissor[3]);
+	scissorIn(d, d->scissor[0], d->scissor[1], d->scissor[2], d->scissor[3]);
 	d->appliedValid = false;
 }
 

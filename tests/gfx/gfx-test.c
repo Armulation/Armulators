@@ -302,6 +302,65 @@ static void testResolve(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyTexture(d, t);
 }
 
+// A pass's area limits what it clears and draws, and the rest of the target is kept. The target is cleared
+// green, then a pass clears the middle square red and draws blue over the left half, which must stay
+// inside the square.
+static void testArea(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	CHECK(t, "no target: %s", gfxError(d));
+	beginCleared(d, t, 0, 1, 0, 1);
+	gfxEndPass(d);
+	struct GfxPass pass = cleared(t, 1, 0, 0, 1);
+	pass.area[0] = 16, pass.area[1] = 16, pass.area[2] = 32, pass.area[3] = 32;
+	gfxBeginPass(d, &pass);
+	struct GfxState const s = colorState();
+	gfxUse(d, p->color, &s);
+	depthOf(d, 0.0f);
+	quad(d, -1, -1, 0, 1, 0x0000ffffu, false);
+	gfxEndPass(d);
+	const uint8_t* px = readAll(d, r, t, W, H);
+	static const struct {
+		int x, y;
+		uint32_t want;
+	} at[] = { { 8, 8, 0x00ff00ffu }, { 20, 20, 0x0000ffffu }, { 40, 20, 0xff0000ffu }, { 20, 56, 0x00ff00ffu }, { 8, 32, 0x00ff00ffu } };
+	for (size_t i = 0; px && i < sizeof at / sizeof *at; ++i) {
+		CHECK(pixel(px, W, at[i].x, at[i].y) == at[i].want, "area at %d,%d: %08x, not %08x", at[i].x, at[i].y, pixel(px, W, at[i].x, at[i].y), at[i].want);
+	}
+	CHECK(px, "no readback");
+	gfxDestroyTexture(d, t);
+}
+
+// A resolve done by the pass. A transient multisampled target, discarded, is averaged into a texture as the
+// pass ends, within its area (the top half): red on the left and the cleared blue on the right. The bottom
+// half must keep its yellow.
+static void testPassResolve(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	int const samples = gfxCaps(d)->maxSamples >= 4 ? 4 : gfxCaps(d)->maxSamples;
+	if (samples < 2) {
+		return;
+	}
+	GfxTexture* ms = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_RGBA8, GFX_TEXTURE_TARGET | GFX_TEXTURE_TRANSIENT, samples });
+	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
+	CHECK(ms && t, "no multisampled target: %s", gfxError(d));
+	if (!ms || !t) {
+		return;
+	}
+	beginCleared(d, t, 1, 1, 0, 1);
+	gfxEndPass(d);
+	struct GfxPass pass = { .colors = { { ms, GFX_CLEAR, true, { 0, 0, 1, 1 } } }, .resolves = { t } };
+	pass.area[2] = W, pass.area[3] = H / 2;
+	gfxBeginPass(d, &pass);
+	struct GfxState const s = colorState();
+	gfxUse(d, p->color, &s);
+	depthOf(d, 0.0f);
+	quad(d, -1, -1, 0, 1, 0xff0000ffu, false);
+	gfxEndPass(d);
+	const uint8_t* px = readAll(d, r, t, W, H);
+	CHECK(px && pixel(px, W, 16, 8) == 0xff0000ffu && pixel(px, W, 48, 8) == 0x0000ffffu && pixel(px, W, 16, 48) == 0xffff00ffu,
+	      "resolved in the pass: %08x %08x %08x", px ? pixel(px, W, 16, 8) : 0, px ? pixel(px, W, 48, 8) : 0, px ? pixel(px, W, 16, 48) : 0);
+	gfxDestroyTexture(d, ms);
+	gfxDestroyTexture(d, t);
+}
+
 static void testTriangles(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	GfxTexture* t = target(d, W, H, GFX_FORMAT_RGBA8);
 	struct GfxState const s = colorState();
@@ -1066,7 +1125,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
-			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch,
+			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 			tests[i](d, &p, r);
@@ -1217,7 +1276,7 @@ static void runGl(const char* name, bool es) {
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
 				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testClearRect,
-				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch,
+				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
 				tests[i](d, &p, r);

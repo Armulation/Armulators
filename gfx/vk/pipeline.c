@@ -608,6 +608,21 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 		}
 		++count;
 	}
+	// The resolves come after the other attachments: one for each color target, or unused.
+	VkAttachmentReference resolves[GFX_TARGETS_MAX];
+	bool resolving = false;
+	VkAttachmentDescription all[FRAMEBUFFER_VIEWS];
+	memcpy(all, attachments, (size_t) count * sizeof *attachments);
+	for (uint32_t c = 0; c < colorCount; ++c) {
+		resolves[c] = (VkAttachmentReference) { VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED };
+		if (key->resolves[c] != VK_FORMAT_UNDEFINED) {
+			VkImageLayout const layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			all[count] = (VkAttachmentDescription) { 0, key->resolves[c], VK_SAMPLE_COUNT_1_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE,
+				                                     VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, layout, layout };
+			resolves[c] = (VkAttachmentReference) { count++, layout };
+			resolving = true;
+		}
+	}
 	// In a fetching pass, draws read color 0 where they draw, once the earlier primitives there are done.
 	VkAttachmentReference const input = { 0, VK_IMAGE_LAYOUT_GENERAL };
 	bool const fetch = key->fetch && colorCount;
@@ -617,11 +632,11 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 		                                   fetch ? &input : NULL,
 		                                   colorCount,
 		                                   colors,
-		                                   NULL,
+		                                   resolving ? resolves : NULL,
 		                                   hasDepth ? &depth : NULL,
 		                                   0,
 		                                   NULL };
-	VkRenderPassCreateInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, attachments, 1, &subpass, 0, NULL };
+	VkRenderPassCreateInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, NULL, 0, count, all, 1, &subpass, 0, NULL };
 	VkRenderPass pass = VK_NULL_HANDLE;
 	if (d->passCount == d->passCapacity) {
 		int const n = d->passCapacity ? d->passCapacity * 2 : 16;
@@ -639,16 +654,16 @@ VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key) {
 	return pass;
 }
 
-VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageView views[ATTACHMENTS], int width, int height) {
+VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageView views[FRAMEBUFFER_VIEWS], int width, int height) {
 	for (int i = 0; i < d->framebufferCount; ++i) {
 		struct FramebufferEntry* f = &d->framebuffers[i];
 		if (f->pass == pass && f->width == width && f->height == height && !memcmp(f->views, views, sizeof f->views)) {
 			return f->framebuffer;
 		}
 	}
-	VkImageView attachments[ATTACHMENTS];
+	VkImageView attachments[FRAMEBUFFER_VIEWS];
 	uint32_t count = 0;
-	for (int i = 0; i < ATTACHMENTS; ++i) {
+	for (int i = 0; i < FRAMEBUFFER_VIEWS; ++i) {
 		if (views[i]) {
 			attachments[count++] = views[i];
 		}
@@ -675,7 +690,7 @@ VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageVi
 
 void gvkForgetView(struct VkDev* d, VkImageView view) {
 	for (int i = 0; i < d->framebufferCount; ++i) {
-		for (int k = 0; k < ATTACHMENTS; ++k) {
+		for (int k = 0; k < FRAMEBUFFER_VIEWS; ++k) {
 			if (d->framebuffers[i].views[k] == view) {
 				gvkGarbage(d, GARBAGE_FRAMEBUFFER, NULL, (uint64_t) d->framebuffers[i].framebuffer);
 				d->framebuffers[i--] = d->framebuffers[--d->framebufferCount];

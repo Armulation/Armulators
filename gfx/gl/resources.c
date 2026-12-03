@@ -646,7 +646,11 @@ void gglResolveTexture(GfxDevice* device, GfxTexture* to, GfxTexture* from, int 
 		return;
 	}
 	int const rect[4] = { x, y, width, height };
-	blit(GGL(device), a, rect, b, rect, GL_NEAREST);
+	gglResolveRect(GGL(device), a, b, rect);
+}
+
+void gglResolveRect(struct GglDev* d, struct GglTex* to, struct GglTex* from, const int rect[4]) {
+	blit(d, to, rect, from, rect, GL_NEAREST);
 }
 
 void gglClearTexture(GfxDevice* device, GfxTexture* texture, const float value[4]) {

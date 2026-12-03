@@ -305,7 +305,7 @@ static VkClearValue clearOf(const struct VkTex* t, const float value[4]) {
 static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 	VkCommandBuffer cb = gvkMain(d);
 	bool const resume = d->pass.begun;
-	struct VkUse all[ATTACHMENTS + GFX_BINDINGS_MAX];
+	struct VkUse all[FRAMEBUFFER_VIEWS + GFX_BINDINGS_MAX];
 	int count = 0;
 	for (int i = 0; i < n; ++i) {
 		all[count++] = uses[i];
@@ -319,6 +319,11 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			all[count++] = (struct VkUse) { t, gvkLayoutFor(t, use) };
 		}
 	}
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		if (d->pass.resolves[c]) {
+			all[count++] = (struct VkUse) { d->pass.resolves[c], gvkLayoutFor(d->pass.resolves[c], USE_TARGET) };
+		}
+	}
 	gvkBarrier(d, cb, all, count, d->barrierNeeded);
 	d->pass.begun = true;
 	if (resume && d->pass.discards && !d->pass.warned) {
@@ -327,7 +332,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 	}
 	uint8_t loads[ATTACHMENTS], stores[ATTACHMENTS];
 	VkClearValue clears[ATTACHMENTS];
-	VkImageView views[ATTACHMENTS];
+	VkImageView views[FRAMEBUFFER_VIEWS] = { VK_NULL_HANDLE };
 	for (int i = 0; i < ATTACHMENTS; ++i) {
 		struct VkTex* t = d->pass.textures[i];
 		struct GfxTarget const* target = i < GFX_TARGETS_MAX ? &d->pass.desc.colors[i] : &d->pass.desc.depth;
@@ -339,7 +344,13 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			clears[i] = clearOf(t, target->clear);
 		}
 	}
-	VkRect2D const area = { { 0, 0 }, { (uint32_t) d->pass.width, (uint32_t) d->pass.height } };
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		if (d->pass.resolves[c]) {
+			d->pass.resolves[c]->used = d->chunk;
+			views[ATTACHMENTS + c] = d->pass.resolves[c]->view;
+		}
+	}
+	VkRect2D const area = d->pass.area;
 	if (d->dynamicRendering) {
 		static const VkAttachmentLoadOp ops[] = { [GFX_LOAD] = VK_ATTACHMENT_LOAD_OP_LOAD, [GFX_CLEAR] = VK_ATTACHMENT_LOAD_OP_CLEAR,
 			                                      [GFX_DISCARD] = VK_ATTACHMENT_LOAD_OP_DONT_CARE };
@@ -347,8 +358,10 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 		uint32_t colors = 0;
 		for (int i = 0; i < ATTACHMENTS; ++i) {
 			if (d->pass.textures[i]) {
+				struct VkTex const* r = i < GFX_TARGETS_MAX ? d->pass.resolves[i] : NULL;
 				attachments[i] = (VkRenderingAttachmentInfo) { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, NULL, views[i], d->pass.textures[i]->layout,
-					                                           VK_RESOLVE_MODE_NONE, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED,
+					                                           r ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE, r ? r->view : VK_NULL_HANDLE,
+					                                           r ? r->layout : VK_IMAGE_LAYOUT_UNDEFINED,
 					                                           ops[loads[i] <= GFX_DISCARD ? loads[i] : 0],
 					                                           stores[i] ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE, clears[i] };
 				colors += i < GFX_TARGETS_MAX;
@@ -370,6 +383,9 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			key.formats[i] = t ? t->vkFormat : VK_FORMAT_UNDEFINED;
 			key.loads[i] = t ? loads[i] : 0, key.stores[i] = stores[i];
 			key.general |= (uint8_t) (t && t->layout == VK_IMAGE_LAYOUT_GENERAL ? 1u << i : 0u);
+			if (i < GFX_TARGETS_MAX) {
+				key.resolves[i] = d->pass.resolves[i] ? d->pass.resolves[i]->vkFormat : VK_FORMAT_UNDEFINED;
+			}
 			if (t) {
 				ordered[count++] = clears[i];
 				clearing = loads[i] == GFX_CLEAR ? count : clearing;
@@ -720,6 +736,36 @@ void gvkBeginPass(GfxDevice* device, const struct GfxPass* pass) {
 	}
 	d->pass.layout.samples = samples;
 	d->pass.width = width, d->pass.height = height;
+	// Each resolve has to be a single-sample target with the same format as its multisampled color target
+	// (not an integer format), and at least as big.
+	for (int c = 0; c < GFX_TARGETS_MAX; ++c) {
+		struct VkTex* r = TEX(pass->resolves[c]);
+		struct VkTex const* t = d->pass.textures[c];
+		if (!r) {
+			continue;
+		}
+		bool const integer = t && (t->format == GFX_FORMAT_R16UI || t->format == GFX_FORMAT_R32UI || t->format == GFX_FORMAT_RG32UI);
+		if (!t || t->samples < 2 || integer || r->samples != 1 || r->vkFormat != t->vkFormat || !(r->usage & GFX_TEXTURE_TARGET) ||
+		    (r->usage & GFX_TEXTURE_TRANSIENT) || r->width < width || r->height < height) {
+			gfxFail(device, "a resolve is a target of one sample, of its multisampled color target's format (not an integer one) and size");
+			memset(&d->pass, 0, sizeof d->pass);
+			return;
+		}
+		d->pass.resolves[c] = r;
+	}
+	// The area of the targets the pass covers.
+	int x0 = 0, y0 = 0, x1 = width, y1 = height;
+	if (pass->area[2] > 0 && pass->area[3] > 0) {
+		x0 = pass->area[0] > 0 ? pass->area[0] : 0, y0 = pass->area[1] > 0 ? pass->area[1] : 0;
+		x1 = pass->area[0] + pass->area[2] < width ? pass->area[0] + pass->area[2] : width;
+		y1 = pass->area[1] + pass->area[3] < height ? pass->area[1] + pass->area[3] : height;
+		if (x1 <= x0 || y1 <= y0) {
+			gfxFail(device, "a pass's area outside its targets");
+			memset(&d->pass, 0, sizeof d->pass);
+			return;
+		}
+	}
+	d->pass.area = (VkRect2D) { { x0, y0 }, { (uint32_t) (x1 - x0), (uint32_t) (y1 - y0) } };
 	// If the pass's draws will read its target, the pass begins with it in the layout they read it in.
 	struct VkTex const* fetched = d->pass.textures[0];
 	if (pass->fetch && d->dynamicRendering && fetched && (fetched->usage & GFX_TEXTURE_FETCHED) && samples == 1 && d->base.caps.framebufferFetch) {
@@ -750,8 +796,8 @@ void gvkEndPass(GfxDevice* device) {
 	d->pass.open = false;
 	// Targets that can be sampled move to their sampled layout at the next barrier, so a later pass that
 	// samples them doesn't have to end for it.
-	for (int i = 0; d->pass.begun && i < ATTACHMENTS; ++i) {
-		struct VkTex* t = d->pass.textures[i];
+	for (int i = 0; d->pass.begun && i < FRAMEBUFFER_VIEWS; ++i) {
+		struct VkTex* t = i < ATTACHMENTS ? d->pass.textures[i] : d->pass.resolves[i - ATTACHMENTS];
 		if (t && (t->usage & GFX_TEXTURE_SAMPLED) && d->pendingCount < PENDING_MAX) {
 			gvkForgetPending(d, t);
 			d->pending[d->pendingCount++] = t;
@@ -821,8 +867,11 @@ void gvkClearRect(GfxDevice* device, int target, int x, int y, int width, int he
 		gfxFail(device, "a clear of no target of the pass (or of no stencil)");
 		return;
 	}
-	int const x1 = x + width < d->pass.width ? x + width : d->pass.width, y1 = y + height < d->pass.height ? y + height : d->pass.height;
-	x = x < 0 ? 0 : x, y = y < 0 ? 0 : y;
+	// Clip to the pass's area.
+	VkRect2D const a = d->pass.area;
+	int const ax1 = a.offset.x + (int) a.extent.width, ay1 = a.offset.y + (int) a.extent.height;
+	int const x1 = x + width < ax1 ? x + width : ax1, y1 = y + height < ay1 ? y + height : ay1;
+	x = x < a.offset.x ? a.offset.x : x, y = y < a.offset.y ? a.offset.y : y;
 	if (x >= x1 || y >= y1 || (!d->pass.active && !activate(d, NULL, 0))) {
 		return;
 	}
@@ -1235,7 +1284,14 @@ static bool drawReady(struct VkDev* d) {
 		d->bound.viewport = true;
 	}
 	if (!d->bound.scissor) {
-		d->vk.CmdSetScissor(cb, 0, 1, &d->scissor);
+		// Clip to the pass's area, since Vulkan doesn't keep anything drawn outside it.
+		VkRect2D const a = d->pass.area, s = d->scissor;
+		int32_t const x0 = s.offset.x > a.offset.x ? s.offset.x : a.offset.x, y0 = s.offset.y > a.offset.y ? s.offset.y : a.offset.y;
+		int64_t const sx1 = (int64_t) s.offset.x + s.extent.width, sy1 = (int64_t) s.offset.y + s.extent.height;
+		int64_t const ax1 = (int64_t) a.offset.x + a.extent.width, ay1 = (int64_t) a.offset.y + a.extent.height;
+		int64_t const x1 = sx1 < ax1 ? sx1 : ax1, y1 = sy1 < ay1 ? sy1 : ay1;
+		VkRect2D const inside = { { x0, y0 }, { (uint32_t) (x1 > x0 ? x1 - x0 : 0), (uint32_t) (y1 > y0 ? y1 - y0 : 0) } };
+		d->vk.CmdSetScissor(cb, 0, 1, &inside);
 		d->bound.scissor = true;
 	}
 	if (!d->bound.blendColor) {

@@ -49,6 +49,8 @@ enum {
 	PICTURES = 4,
 	// Attachment slots for a pass's targets: the colors, then the depth.
 	ATTACHMENTS = GFX_TARGETS_MAX + 1,
+	// Views in a framebuffer: the attachments, followed by the color targets' resolves.
+	FRAMEBUFFER_VIEWS = ATTACHMENTS + GFX_TARGETS_MAX,
 };
 
 // ---- Vulkan functions, one table per device
@@ -247,6 +249,9 @@ struct PassKey {
 	// Attachment 0 is also read where it's drawn (framebuffer fetch). It is then an input attachment as
 	// well, in the general layout, and accessed in rasterization order.
 	uint8_t fetch;
+	// Formats of the color targets' resolves (undefined where there is none), which come after the other
+	// attachments. A pass with one subpass stays compatible with pipelines made for a pass without them.
+	VkFormat resolves[GFX_TARGETS_MAX];
 };
 
 struct PassEntry {
@@ -256,7 +261,7 @@ struct PassEntry {
 
 struct FramebufferEntry {
 	VkRenderPass pass;
-	VkImageView views[ATTACHMENTS];
+	VkImageView views[FRAMEBUFFER_VIEWS];
 	int width, height;
 	VkFramebuffer framebuffer;
 };
@@ -372,6 +377,9 @@ struct VkDev {
 		unsigned general, local;
 		struct GfxPass desc;
 		struct VkTex* textures[ATTACHMENTS];
+		// The color targets' resolves (GfxPass.resolves), and the area of the targets the pass covers.
+		struct VkTex* resolves[GFX_TARGETS_MAX];
+		VkRect2D area;
 		int width, height;
 		struct GfxLayout layout;
 	} pass;
@@ -522,7 +530,7 @@ void gvkPipelinesFree(struct VkDev* d);
 VkPipeline gvkPipeline(struct VkDev* d, struct VkProg* p, const struct GfxState* state, const struct GfxLayout* layout, bool fetchPass);
 VkPrimitiveTopology gvkTopology(uint8_t topology);
 VkRenderPass gvkRenderPass(struct VkDev* d, const struct PassKey* key);
-VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageView views[ATTACHMENTS], int width, int height);
+VkFramebuffer gvkFramebuffer(struct VkDev* d, VkRenderPass pass, const VkImageView views[FRAMEBUFFER_VIEWS], int width, int height);
 void gvkForgetView(struct VkDev* d, VkImageView view);
 void gvkProgramFree(struct VkDev* d, struct VkProg* p);
 GfxProgram* gvkCreateProgram(GfxDevice* device, const struct GfxProgramInfo* info);

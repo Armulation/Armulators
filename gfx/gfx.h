@@ -345,6 +345,16 @@ struct GfxPass {
 	// (Turnip, with its feedback loops) make every pipeline in a render pass that reads its target wait on
 	// its overlaps, so with render passes the pass still switches at its first such draw.
 	bool fetch;
+	// The region of the targets the pass works in, as x, y, width and height in pixels, or all of them if
+	// width is 0. It's what the pass loads, clears, stores, resolves and draws. Outside it the targets keep
+	// their contents and draws are dropped. A tiler loads and stores only this region.
+	int area[4];
+	// For each multisampled color target, an optional single-sample texture of the same format. When the
+	// pass ends, the target's samples are averaged into it over the area, and also whenever the pass is
+	// ended for a moment. A tiler does this as it stores each tile, so the multisampled target itself
+	// needn't be stored: if it's discarded, it can be GFX_TEXTURE_TRANSIENT and never take memory at all.
+	// Not for integer formats.
+	GfxTexture* resolves[GFX_TARGETS_MAX];
 };
 
 // Begins drawing into the pass's targets, until gfxEndPass. Commands that can't happen inside a pass (an
