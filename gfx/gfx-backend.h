@@ -85,6 +85,8 @@ struct GfxDevice {
 	char error[256];
 	void (*log)(void* user, const char* message);
 	void* user;
+	// Each call's count and time while gfxCallTimes is on, NULL when it's off.
+	struct GfxCallTimes* callTimes;
 };
 
 // Sends a message to the device's log.

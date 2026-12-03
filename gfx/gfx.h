@@ -109,6 +109,11 @@ const struct GfxCaps* gfxCaps(GfxDevice* device);
 struct GfxMemoryUse gfxMemoryUse(GfxDevice* device);
 // Returns the last failure's message.
 const char* gfxError(GfxDevice* device);
+// Times each gfx call on the CPU, counting the calls and the time spent in them, the driver's work
+// included. It's for finding what costs a renderer CPU time. Times are kept from gfxCallTimes(on) until
+// gfxCallTimes(off), and gfxCallReport logs (gfxLog) the calls that have taken the most so far.
+void gfxCallTimes(GfxDevice* device, bool on);
+void gfxCallReport(GfxDevice* device);
 
 // ---- Buffers
 

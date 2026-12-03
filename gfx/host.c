@@ -8,10 +8,12 @@
 #include "gfx-vulkan.h"
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 // ---- A headless runner's host
 
-static GfxDevice* ownMake(void* user, char* error, size_t errorSize) {
+static GfxDevice* ownDevice(void* user, char* error, size_t errorSize) {
 	struct GfxOwnHost* h = user;
 	if (h->vulkan) {
 		return gfxVkCreate(&(struct GfxVkOptions) { .application = h->application, .cacheDirectory = h->cacheDirectory, .validation = h->validation,
@@ -32,8 +34,19 @@ static GfxDevice* ownMake(void* user, char* error, size_t errorSize) {
 	return d;
 }
 
+// With GFX_CALL_TIMES=1, every gfx call is timed, and the calls that took the most are logged when the
+// device is dropped.
+static GfxDevice* ownMake(void* user, char* error, size_t errorSize) {
+	GfxDevice* d = ownDevice(user, error, errorSize);
+	if (d && getenv("GFX_CALL_TIMES") && strcmp(getenv("GFX_CALL_TIMES"), "0")) {
+		gfxCallTimes(d, true);
+	}
+	return d;
+}
+
 static void ownDrop(void* user, GfxDevice* device) {
 	struct GfxOwnHost* h = user;
+	gfxCallReport(device);
 	int const errors = h->vulkan ? gfxVkValidationErrors(device) : gfxGlErrors(device);
 	if (errors) {
 		fprintf(stderr, "gfx: %d %s errors\n", errors, h->vulkan ? "validation" : "GL");
