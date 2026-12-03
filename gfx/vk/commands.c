@@ -173,10 +173,38 @@ void gvkForgetPending(struct VkDev* d, const struct VkTex* t) {
 	}
 }
 
+// Returns the accesses an image can have in a layout. This is Vulkan's own list, which the validation
+// layer's best practices checks barriers against, and the general layout allows any. Presenting isn't a
+// device access, because the semaphore makes the writes visible to it.
+static VkAccessFlags accessesIn(VkImageLayout layout) {
+	switch (layout) {
+	case VK_IMAGE_LAYOUT_UNDEFINED:
+	case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+		return 0;
+	case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+		return VK_ACCESS_TRANSFER_READ_BIT;
+	case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+		return VK_ACCESS_TRANSFER_WRITE_BIT;
+	case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+		return VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+	case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+		return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+	case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+		return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+	case VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ_KHR:
+		return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+		       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+	default:
+		return VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+	}
+}
+
+// Adds a layout change that makes what was written to the image in its old layout visible in the new
+// one. Both stage masks stay at all commands, because gfx's barriers wait for everything before them.
 static void addTransition(VkImageMemoryBarrier* images, uint32_t* count, struct VkTex* t, VkImageLayout to) {
-	// Presenting isn't a device access, because the semaphore makes the writes visible to it.
-	VkAccessFlags const after = to == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
-	images[(*count)++] = (VkImageMemoryBarrier) { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, after, t->layout, to,
+	VkAccessFlags const writes = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+	                             VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
+	images[(*count)++] = (VkImageMemoryBarrier) { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, accessesIn(t->layout) & writes, accessesIn(to), t->layout, to,
 		                                          VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, t->image, { t->aspect, 0, 1, 0, 1 } };
 	t->layout = to;
 }
@@ -334,8 +362,9 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 	} else {
 		struct PassKey key;
 		memset(&key, 0, sizeof key);
+		// Clear values go up to the last attachment that clears, and there are none if nothing clears.
 		VkClearValue ordered[ATTACHMENTS];
-		uint32_t count = 0;
+		uint32_t count = 0, clearing = 0;
 		for (int i = 0; i < ATTACHMENTS; ++i) {
 			struct VkTex const* t = d->pass.textures[i];
 			key.formats[i] = t ? t->vkFormat : VK_FORMAT_UNDEFINED;
@@ -343,6 +372,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 			key.general |= (uint8_t) (t && t->layout == VK_IMAGE_LAYOUT_GENERAL ? 1u << i : 0u);
 			if (t) {
 				ordered[count++] = clears[i];
+				clearing = loads[i] == GFX_CLEAR ? count : clearing;
 			}
 		}
 		key.samples = (uint8_t) d->pass.layout.samples;
@@ -352,7 +382,7 @@ static bool activate(struct VkDev* d, const struct VkUse* uses, int n) {
 		if (!framebuffer) {
 			return false;
 		}
-		VkRenderPassBeginInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, pass, framebuffer, area, count, ordered };
+		VkRenderPassBeginInfo const info = { VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, NULL, pass, framebuffer, area, clearing, clearing ? ordered : NULL };
 		d->vk.CmdBeginRenderPass(cb, &info, VK_SUBPASS_CONTENTS_INLINE);
 	}
 	d->pass.active = true;

@@ -7,7 +7,12 @@ target_compile_options(gfx-test PRIVATE -Wall -Wextra)
 target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../libretro)
 target_link_libraries(gfx-test armulators-gfx ${CMAKE_DL_LIBS})
 armulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp
-	shaders/fetch.frag shaders/small.comp shaders/half.comp shaders/gather.frag shaders/coord.frag shaders/pairs.frag)
+	shaders/fetch.frag shaders/half.comp shaders/gather.frag shaders/coord.frag shaders/pairs.frag
+	shaders/depth.vert shaders/empty.frag)
+# Built for Vulkan 1.1 because its SPIR-V puts 8- and 16-bit storage in storage buffers, which
+# storageBuffer8BitAccess and storageBuffer16BitAccess cover. Vulkan 1.0's SPIR-V puts them in the Uniform
+# class, which needs more.
+armulators_spirv(gfx-test shaders/small.comp VULKAN 1.1)
 add_test(NAME gfx COMMAND gfx-test)
 # Test the GL backend too where there's EGL. That's Mesa's, with no window, and llvmpipe if there's no GPU.
 find_path(EGL_INCLUDE_DIR EGL/egl.h)

@@ -28,6 +28,8 @@
 #include "half.comp.h"
 #include "gather.frag.h"
 #include "pairs.frag.h"
+#include "depth.vert.h"
+#include "empty.frag.h"
 #include "screen.vert.h"
 #include "textured.frag.h"
 
@@ -348,13 +350,20 @@ static void testDepth(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	{
 		GfxTexture* z = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_DEPTH, GFX_TEXTURE_TARGET, 1 });
 		CHECK(z, "no depth: %s", gfxError(d));
+		// A program that writes no color and reads only the position, because the validation layer warns
+		// about anything unused.
+		GfxProgram* depthOnly = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(depth_vert), .fragment = GFX_CODE(empty_frag),
+		                                                                         .constantBytes = 4, .name = "depth only" });
+		CHECK(depthOnly, "no depth-only program: %s", gfxError(d));
 		gfxBeginPass(d, &(struct GfxPass) { .depth = { z, GFX_CLEAR, false, { 1.0f } } });
-		struct GfxState s = colorState();
+		struct GfxState s = { .stride = sizeof(struct Vertex) };
+		s.attributes[0] = (struct GfxVertexAttribute) { GFX_FLOAT2, 0, 0 };
 		s.depthTest = s.depthWrite = true, s.depthCompare = GFX_ALWAYS, s.noWrite = 15;
-		gfxUse(d, p->color, &s);
+		gfxUse(d, depthOnly, &s);
 		depthOf(d, 0.25f);
 		quad(d, -1, -1, 0, 1, 0xffffffffu, false);
 		gfxEndPass(d);
+		gfxDestroyProgram(d, depthOnly);
 		struct GfxPass pass = cleared(t, 0, 0, 0, 1);
 		pass.depth = (struct GfxTarget) { z, GFX_LOAD, false, { 0 } };
 		gfxBeginPass(d, &pass);

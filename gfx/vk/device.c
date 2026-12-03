@@ -403,7 +403,9 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL message(VkDebugUtilsMessageSeverityFlagBit
 	if (error) {
 		__atomic_add_fetch(&d->validationErrors, 1, __ATOMIC_RELAXED);
 	}
-	gfxLog(&d->base, "Vulkan %s: %s", error ? "error" : "warning", data->pMessage);
+	// Newer layers leave the message ID (the VUID) out of the text.
+	const char* id = data->pMessageIdName && !strstr(data->pMessage, data->pMessageIdName) ? data->pMessageIdName : NULL;
+	gfxLog(&d->base, "Vulkan %s%s%s%s: %s", error ? "error" : "warning", id ? " [" : "", id ? id : "", id ? "]" : "", data->pMessage);
 	return VK_FALSE;
 }
 

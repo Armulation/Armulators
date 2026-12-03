@@ -455,6 +455,17 @@ void gvkUploadTexture(GfxDevice* device, GfxTexture* texture, int x, int y, int 
 	gvkTransferDone(d, cb, t);
 }
 
+// Checks whether a copy can read the texture. A core's image (from gfxVkCorePicture) keeps the layout the
+// core gave it, so a copy can only read it if that's a layout copies read in. To copy or read one, draw
+// it into one of the device's textures first, as the app's screenshots do.
+static bool copiedFrom(GfxDevice* device, const struct VkTex* t) {
+	if (t->fixed && t->layout != VK_IMAGE_LAYOUT_GENERAL && t->layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+		gfxFail(device, "a core's image is only sampled: draw it into a texture to copy or read it");
+		return false;
+	}
+	return true;
+}
+
 // Puts a copy's two textures in the layouts it reads and writes them in. If both are the same texture,
 // it goes in the general layout, which allows both.
 static VkCommandBuffer copying(struct VkDev* d, struct VkTex* to, struct VkTex* from) {
@@ -485,6 +496,9 @@ void gvkCopyTexture(GfxDevice* device, GfxTexture* to, int toX, int toY, GfxText
 		gfxFail(device, "a copy between formats of other sizes");
 		return;
 	}
+	if (!copiedFrom(device, b)) {
+		return;
+	}
 	VkCommandBuffer cb = copying(d, a, b);
 	VkImageAspectFlags const aspect = depth ? a->aspect : VK_IMAGE_ASPECT_COLOR_BIT;
 	VkImageCopy const copy = { { aspect, 0, 0, 1 }, { fromX, fromY, 0 }, { aspect, 0, 0, 1 }, { toX, toY, 0 }, { (uint32_t) width, (uint32_t) height, 1 } };
@@ -501,6 +515,9 @@ void gvkBlitTexture(GfxDevice* device, GfxTexture* to, const int toRect[4], GfxT
 	VkFormatFeatureFlags const reads = VK_FORMAT_FEATURE_BLIT_SRC_BIT | (filter == GFX_LINEAR ? VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT : 0);
 	if (!formatCan(d, b->vkFormat, reads) || !formatCan(d, a->vkFormat, VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
 		gfxFail(device, "the GPU can't blit between these formats");
+		return;
+	}
+	if (!copiedFrom(device, b)) {
 		return;
 	}
 	VkCommandBuffer cb = copying(d, a, b);
@@ -587,6 +604,9 @@ void gvkReadTexture(GfxDevice* device, GfxReadback* readback, GfxTexture* textur
 	}
 	if ((VkDeviceSize) width * (VkDeviceSize) height * (VkDeviceSize) gfxFormatBytes(t->format) > r->buffer.size) {
 		gfxFail(device, "a readback too small for what it reads");
+		return;
+	}
+	if (!copiedFrom(device, t)) {
 		return;
 	}
 	struct VkUse const use = { t, gvkLayoutFor(t, USE_FROM) };
