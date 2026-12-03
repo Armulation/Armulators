@@ -1,0 +1,18 @@
+#version 450
+// Writes the vertices of points.vert's points, two words each: the pixel (x, and y in the high half) and a
+// value. The first 128 cover 16x8 pixels once each, the next 128 the same pixels again with other values,
+// and the rest are marked to be left out (0xFFFF for y).
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Points {
+	uvec2 points[];
+};
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	uint p = i & 127u;
+	if (i >= 256u) {
+		points[i] = uvec2(0xFFFF0000u, 99u);
+		return;
+	}
+	points[i] = uvec2((p & 15u) | ((p >> 4) << 16), (p & 7u) + (i < 128u ? 1u : 8u));
+}

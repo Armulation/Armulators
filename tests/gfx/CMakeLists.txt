@@ -8,7 +8,9 @@ target_include_directories(gfx-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../li
 target_link_libraries(gfx-test armulators-gfx ${CMAKE_DL_LIBS})
 armulators_spirv(gfx-test shaders/color.vert shaders/color.frag shaders/screen.vert shaders/textured.frag shaders/fill.comp
 	shaders/fetch.frag shaders/half.comp shaders/gather.frag shaders/coord.frag shaders/pairs.frag
-	shaders/depth.vert shaders/empty.frag)
+	shaders/depth.vert shaders/empty.frag shaders/points.comp shaders/points.vert shaders/points.frag)
+# points.frag a second time as fetch_points.frag.h, reading the pixel it draws over
+armulators_spirv(gfx-test shaders/points.frag DEFINES FETCH PREFIX fetch_)
 # Built for Vulkan 1.1 because its SPIR-V puts 8- and 16-bit storage in storage buffers, which
 # storageBuffer8BitAccess and storageBuffer16BitAccess cover. Vulkan 1.0's SPIR-V puts them in the Uniform
 # class, which needs more.

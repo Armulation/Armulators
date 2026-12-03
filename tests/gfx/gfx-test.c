@@ -28,6 +28,10 @@
 #include "half.comp.h"
 #include "gather.frag.h"
 #include "pairs.frag.h"
+#include "points.comp.h"
+#include "points.vert.h"
+#include "points.frag.h"
+#include "fetch_points.frag.h"
 #include "depth.vert.h"
 #include "empty.frag.h"
 #include "screen.vert.h"
@@ -761,6 +765,57 @@ static void testCompute(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyBuffer(d, b);
 }
 
+// A compute program writes the vertices of points, drawn after it into a 16-bit integer target. Two points
+// land on each of 16x8 pixels, and the later one must be the one left; the points marked to be left out
+// must leave nothing. With framebuffer fetch, each point reads what the one before it left.
+static void testComputedPoints(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	(void) p;
+	enum { POINTS = 320 };
+	bool const fetch = gfxCaps(d)->framebufferFetch;
+	GfxProgram* make = gfxCreateProgram(d, &(struct GfxProgramInfo) { .compute = GFX_CODE(points_comp), .bindings = { [0] = GFX_BIND_STORAGE },
+	                                                                  .name = "points' vertices" });
+	GfxProgram* draw = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(points_vert), .fragment = GFX_CODE(points_frag),
+	                                                                  .name = "points" });
+	GfxProgram* drawFetching = fetch ? gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(points_vert), .fragment = GFX_CODE(fetch_points_frag),
+	                                                                                  .bindings = { [0] = GFX_BIND_TARGET }, .name = "fetching points" })
+	                                 : NULL;
+	GfxBuffer* b = gfxCreateBuffer(d, &(struct GfxBufferInfo) { POINTS * 8, GFX_BUFFER_STORAGE | GFX_BUFFER_VERTEX, GFX_MEMORY_GPU });
+	GfxTexture* t = gfxCreateTexture(d, &(struct GfxTextureInfo) { W, H, GFX_FORMAT_R16UI,
+	                                                               GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | (fetch ? GFX_TEXTURE_FETCHED : 0), 1 });
+	CHECK(make && draw && (!fetch || drawFetching) && b && t, "no programs, buffer or target: %s", gfxError(d));
+	gfxUse(d, make, &(struct GfxState) { 0 });
+	gfxBindBuffer(d, 0, (GfxRef) { b, 0 }, POINTS * 8);
+	gfxDispatch(d, POINTS / 64, 1, 1);
+	struct GfxState s = { .stride = 8, .topology = GFX_POINTS };
+	s.attributes[0] = (struct GfxVertexAttribute) { GFX_UINT2, 0, 0 };
+	for (int fetching = 0; fetching <= (int) fetch; ++fetching) {
+		beginCleared(d, t, 1, 0, 0, 0);
+		gfxUse(d, fetching ? drawFetching : draw, &s);
+		gfxBindVertices(d, (GfxRef) { b, 0 });
+		gfxDraw(d, POINTS, 0);
+		gfxEndPass(d);
+		const uint16_t* px = (const uint16_t*) readAll(d, r, t, W, H);
+		CHECK(px, "no readback");
+		for (int y = 0; y < 9; ++y) {
+			for (int x = 0; x < 17; ++x) {
+				int want = 1;
+				if (x < 16 && y < 8) {
+					int const first = ((y * 16 + x) & 7) + 1, second = first + 7;
+					want = fetching ? (((1 << 4) | first) << 4) | second : second;
+				}
+				CHECK(px[y * W + x] == want, "%s, pixel %d,%d: %d, not %d", fetching ? "fetching" : "not fetching", x, y, px[y * W + x], want);
+			}
+		}
+	}
+	gfxDestroyTexture(d, t);
+	gfxDestroyBuffer(d, b);
+	gfxDestroyProgram(d, make);
+	gfxDestroyProgram(d, draw);
+	if (drawFetching) {
+		gfxDestroyProgram(d, drawFetching);
+	}
+}
+
 // Neighbouring invocations store bytes and halfwords (8- and 16-bit storage), if the GPU has it.
 static void testSmallStorage(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	(void) p;
@@ -1124,7 +1179,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
-			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
+			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testComputedPoints, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
 			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch, testArea, testPassResolve,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
@@ -1284,6 +1339,7 @@ static void runGl(const char* name, bool es) {
 			// Compute needs GLES 3.1 or GL 4.3, and texture gathers need GLES 3.1 or GL 4.0.
 			if (version >= (contextEs ? 31 : 43)) {
 				testCompute(d, &p, r);
+				testComputedPoints(d, &p, r);
 			}
 			if (version >= (contextEs ? 31 : 40)) {
 				testGather(d, &p, r);
