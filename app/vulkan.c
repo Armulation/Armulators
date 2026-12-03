@@ -6,7 +6,7 @@
 // Two download slots can overlap GPU rendering with CPU reads; no swapchain or window surface.
 #include "frontend.h"
 
-#ifdef MAGULATORS_APP_VULKAN
+#ifdef ARMULATORS_APP_VULKAN
 #define VK_NO_PROTOTYPES
 #include "libretro_vulkan.h"
 #include <stdlib.h>
@@ -108,7 +108,7 @@ bool hwVulkanAsk(struct retro_hw_render_callback* callback) {
 bool hwVulkanEnvironment(unsigned command, void* data) {
 	if (!data) return false;
 	switch (command) {
-	case MAGULATORS_ENVIRONMENT_VULKAN_SHARING:
+	case ARMULATORS_ENVIRONMENT_VULKAN_SHARING:
 		if (!hwSharedReady() || v.interface.device != v.sharingDevice) return false;
 		*(const struct VkglSharing**) data = &v.sharing;
 		return true;

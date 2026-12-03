@@ -4,7 +4,7 @@
 # Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE.
 
 # An emulator's standalone app as AppImages and an APK, made the same way for each emulator: called
-# by the emulator's own workflow, whose repository has Magulators as its magulators submodule. With a
+# by the emulator's own workflow, whose repository has Armulators as its armulators submodule. With a
 # release, the files go to it; else they stay with the run.
 name: app
 
@@ -28,7 +28,7 @@ jobs:
         with:
           submodules: true
           fetch-depth: 0
-      - run: magulators/package/appimage/build.sh && magulators/package/appimage/package.sh
+      - run: armulators/package/appimage/build.sh && armulators/package/appimage/package.sh
       - uses: actions/upload-artifact@v4
         with:
           name: appimages
@@ -53,7 +53,7 @@ jobs:
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/app.keystore"
             export KEYSTORE="$RUNNER_TEMP/app.keystore"
           fi
-          ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" magulators/package/android/build.sh
+          ANDROID_NDK="$ANDROID_HOME/ndk/27.2.12479018" armulators/package/android/build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: apk
