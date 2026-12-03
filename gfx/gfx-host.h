@@ -32,6 +32,7 @@ struct GfxHost {
 // GL or validation errors to stderr. The caller owns the struct and keeps it while the host is in use;
 // egl belongs to the host.
 struct GfxOwnHost {
+	// validation turns on Khronos' layer on Vulkan, or the driver's debug output on GL.
 	bool vulkan, validation;
 	// The Vulkan application name, and the folder where programs and pipelines are kept (NULL for none).
 	const char* application;

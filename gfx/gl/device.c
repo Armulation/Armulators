@@ -27,18 +27,39 @@ bool gglHas(struct GglDev* d, const char* extension) {
 	return false;
 }
 
-// Handles the driver's KHR_debug messages. Errors are counted, and tests fail on any. Notifications are
-// left out.
+// Handles the driver's KHR_debug messages. Errors are counted, and tests fail on any. Of the
+// notifications, only those about performance are kept. Mesa's drivers send all their performance
+// messages (a fallback, a stall, a shader compiled again) as notifications, and the other notifications
+// are things like shader statistics, one for each shader. A message that keeps coming with the same text
+// is logged GGL_REPEATS times, and the repeats after that are only counted.
 static void message(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* text, const void* user) {
 	(void) source, (void) id, (void) length;
 	struct GglDev* d = (struct GglDev*) user;
-	if (severity == GL_DEBUG_SEVERITY_NOTIFICATION) {
+	bool const performance = type == GL_DEBUG_TYPE_PERFORMANCE;
+	if (severity == GL_DEBUG_SEVERITY_NOTIFICATION && !performance) {
 		return;
 	}
 	if (type == GL_DEBUG_TYPE_ERROR) {
 		++d->debugErrors;
 	}
-	gfxLog(&d->base, "GL %s: %s", type == GL_DEBUG_TYPE_ERROR ? "error" : "message", text);
+	// Hash the text with FNV-1a. Once GGL_MESSAGES different texts are tracked, every new message is logged.
+	uint32_t hash = 2166136261u;
+	for (const GLchar* c = text; c && *c; ++c) {
+		hash = (hash ^ (uint8_t) *c) * 16777619u;
+	}
+	uint32_t seen = 0;
+	for (int i = 0; i < GGL_MESSAGES && !seen; ++i) {
+		if (!d->messages[i].count || d->messages[i].hash == hash) {
+			d->messages[i].hash = hash;
+			seen = ++d->messages[i].count;
+		}
+	}
+	if (seen > GGL_REPEATS) {
+		++d->messagesHidden;
+		return;
+	}
+	gfxLog(&d->base, "GL %s: %s%s", type == GL_DEBUG_TYPE_ERROR ? "error" : performance ? "performance" : "message", text,
+	       seen == GGL_REPEATS ? " (its repeats aren't logged)" : "");
 }
 
 GfxDevice* gfxGlCreate(const struct GfxGlOptions* options, char* error, size_t errorSize) {
@@ -219,6 +240,9 @@ static void destroy(GfxDevice* device) {
 	d->gl.DeleteVertexArrays(1, &d->vertexArray);
 	if (d->options.debug && d->gl.DebugMessageCallback) {
 		d->gl.DebugMessageCallback(NULL, NULL);
+	}
+	if (d->messagesHidden) {
+		gfxLog(&d->base, "GL: %d repeated messages not logged", d->messagesHidden);
 	}
 	free(d);
 }

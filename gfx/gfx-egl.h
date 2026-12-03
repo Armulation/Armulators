@@ -19,9 +19,10 @@
 
 struct GfxEgl;
 
-// Creates a context of its own, GLES 3.0 or later, and leaves it current on this thread. Returns NULL
-// with the reason in error if there's no context.
-struct GfxEgl* gfxEglCreate(char* error, size_t errorSize);
+// Creates a context of its own, GLES 3.0 or later, and leaves it current on this thread. With debug it
+// asks for a debug context where EGL can make one, for the driver's debug output (GfxGlOptions.debug),
+// because some drivers report more in one. Returns NULL with the reason in error if there's no context.
+struct GfxEgl* gfxEglCreate(bool debug, char* error, size_t errorSize);
 // With an EGL context current on this thread (the frontend's), creates a context on the same display
 // and API (GLES 3.0, or GL 3.3 core) that shares its objects. The new context isn't current anywhere
 // yet. Its GL functions come from getProc (the frontend's). Returns NULL with the reason in error if the

@@ -19,10 +19,12 @@ static GfxDevice* ownMake(void* user, char* error, size_t errorSize) {
 		                   error, errorSize);
 	}
 	// Created here, because this is the thread the renderer draws on.
-	if (!h->egl && !(h->egl = gfxEglCreate(error, errorSize))) {
+	if (!h->egl && !(h->egl = gfxEglCreate(h->validation, error, errorSize))) {
 		return NULL;
 	}
-	GfxDevice* d = gfxEglDevice(h->egl, &(struct GfxGlOptions) { .log = h->log, .user = h->user, .cacheDirectory = h->cacheDirectory }, error, errorSize);
+	// On GL, validation means the driver's own debug output, including its warnings and performance messages.
+	GfxDevice* d = gfxEglDevice(h->egl, &(struct GfxGlOptions) { .log = h->log, .user = h->user, .debug = h->validation, .cacheDirectory = h->cacheDirectory },
+	                            error, errorSize);
 	if (!d) {
 		gfxEglDestroy(h->egl);
 		h->egl = NULL;

@@ -24,6 +24,7 @@ enum {
 	EGL_OPENGL_ES_API = 0x30A0, EGL_OPENGL_API = 0x30A2, EGL_CONTEXT_MAJOR_VERSION = 0x3098, EGL_CONTEXT_MINOR_VERSION = 0x30FB,
 	EGL_CONTEXT_OPENGL_PROFILE_MASK = 0x30FD, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT = 1, EGL_EXTENSIONS = 0x3055, EGL_WIDTH = 0x3057,
 	EGL_HEIGHT = 0x3056, EGL_PLATFORM_SURFACELESS_MESA = 0x31DD, EGL_CONFIG_ID = 0x3028, EGL_CONTEXT_CLIENT_TYPE = 0x3097,
+	EGL_CONTEXT_OPENGL_DEBUG = 0x31B0, EGL_TRUE = 1, EGL_CONTEXT_FLAGS_KHR = 0x30FC, EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR = 1,
 };
 
 struct GfxEgl {
@@ -93,18 +94,24 @@ static bool loadEgl(struct GfxEgl* g, char* error, size_t errorSize) {
 }
 
 // Makes a GLES 3.0 context on the display, current with no surface, or with a 1x1 pbuffer if that
-// fails.
-static bool makeContext(struct GfxEgl* g, EGLDisplay display) {
+// fails. With debug, it asks for a debug context where the display can make one, through EGL 1.5's
+// attribute, then EGL_KHR_create_context's flag, and otherwise makes an ordinary one.
+static bool makeContext(struct GfxEgl* g, EGLDisplay display, bool debug) {
 	g->eglBindAPI(EGL_OPENGL_ES_API);
 	EGLint const attributes[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE };
 	EGLint const pbufferAttributes[] = { EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE };
-	EGLint const version[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE };
+	EGLint const debugs[][2] = { { EGL_CONTEXT_OPENGL_DEBUG, EGL_TRUE }, { EGL_CONTEXT_FLAGS_KHR, EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR } };
 	EGLConfig config = NULL;
 	EGLint count = 0;
 	if (!g->eglChooseConfig(display, attributes, &config, 1, &count) || !count) {
 		config = NULL;
 	}
-	EGLContext context = g->eglCreateContext(display, config, NULL, version);
+	EGLContext context = NULL;
+	for (int i = debug ? 0 : 2; i <= 2 && !context; ++i) {
+		EGLint const version[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, i < 2 ? debugs[i][0] : EGL_NONE, i < 2 ? debugs[i][1] : 0,
+			                       EGL_NONE };
+		context = g->eglCreateContext(display, config, NULL, version);
+	}
 	if (!context) {
 		return false;
 	}
@@ -133,7 +140,7 @@ static struct GfxEgl* failed(struct GfxEgl* g) {
 	return NULL;
 }
 
-struct GfxEgl* gfxEglCreate(char* error, size_t errorSize) {
+struct GfxEgl* gfxEglCreate(bool debug, char* error, size_t errorSize) {
 	struct GfxEgl* g = calloc(1, sizeof *g);
 	if (!g) {
 		snprintf(error, errorSize, "out of memory");
@@ -151,7 +158,7 @@ struct GfxEgl* gfxEglCreate(char* error, size_t errorSize) {
 		if (!display || !g->eglInitialize(display, NULL, NULL)) {
 			continue;
 		}
-		if (makeContext(g, display)) {
+		if (makeContext(g, display, debug)) {
 			g->display = display;
 		} else {
 			g->eglTerminate(display);

@@ -90,7 +90,8 @@ enum {
 	GL_TIME_ELAPSED = 0x88BF, GL_TIMESTAMP = 0x8E28, GL_QUERY_COUNTER_BITS = 0x8864, GL_QUERY_RESULT = 0x8866,
 	GL_QUERY_RESULT_AVAILABLE = 0x8867, GL_GPU_DISJOINT = 0x8FBB,
 	GL_READ_WRITE = 0x88BA,
-	GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242, GL_DEBUG_TYPE_ERROR = 0x824C, GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B,
+	GL_DEBUG_OUTPUT = 0x92E0, GL_DEBUG_OUTPUT_SYNCHRONOUS = 0x8242, GL_DEBUG_TYPE_ERROR = 0x824C, GL_DEBUG_TYPE_PERFORMANCE = 0x8250,
+	GL_DEBUG_SEVERITY_NOTIFICATION = 0x826B,
 };
 #define GL_INVALID_INDEX 0xFFFFFFFFu
 #define GL_TIMEOUT_IGNORED 0xFFFFFFFFFFFFFFFFull
@@ -237,6 +238,9 @@ enum {
 	GGL_STREAM_QUIET = 120,
 	GGL_PUSH_BINDING = GFX_BINDINGS_MAX,
 	GGL_FRAMEBUFFERS = 16,
+	// How many different driver debug messages are tracked (by their text), and how often each is logged.
+	GGL_MESSAGES = 64,
+	GGL_REPEATS = 3,
 };
 
 #define GGL_LINK(list, item)       \
@@ -377,7 +381,13 @@ struct GglDev {
 	bool es, compute, baseVertex, bufferStorage;
 	int version;
 	GLint uniformAlign, storageAlign;
+	// The driver's debug messages (options.debug): how many were errors, each text seen (by its hash) with
+	// its count, and how many repeats weren't logged.
 	int debugErrors;
+	struct {
+		uint32_t hash, count;
+	} messages[GGL_MESSAGES];
+	int messagesHidden;
 	size_t used;
 	// Where linked programs are kept (empty for nowhere), and how many were loaded from there.
 	char cacheDirectory[4096];
