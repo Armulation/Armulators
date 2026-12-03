@@ -970,23 +970,26 @@ static void attributes(struct GglDev* d, int first) {
 			// The stride is part of the buffer binding, so bind it again.
 			d->vertexBuffer = 0;
 		}
-		GLintptr const offset = (GLintptr) (d->vertices.offset + (size_t) first * s->stride);
-		if (b && (d->vertexBuffer != b->name || d->vertexOffset != offset)) {
-			d->gl.BindVertexBuffer(0, b->name, offset, s->stride);
-			d->vertexBuffer = b->name, d->vertexOffset = offset;
+		GLintptr base = 0;
+		GLuint const name = b ? gglBufferAt(b, d->vertices.offset, &base) : 0;
+		GLintptr const offset = base + (GLintptr) ((size_t) first * s->stride);
+		if (b && (d->vertexBuffer != name || d->vertexOffset != offset)) {
+			d->gl.BindVertexBuffer(0, name, offset, s->stride);
+			d->vertexBuffer = name, d->vertexOffset = offset;
 		}
 		return;
 	}
 	unsigned enabled = 0;
+	GLintptr base = 0;
 	if (b) {
-		d->gl.BindBuffer(GL_ARRAY_BUFFER, b->name);
+		d->gl.BindBuffer(GL_ARRAY_BUFFER, gglBufferAt(b, d->vertices.offset, &base));
 	}
 	for (int i = 0; b && i < GFX_ATTRIBUTES_MAX; ++i) {
 		struct GfxVertexAttribute const a = s->attributes[i];
 		if (a.format == GFX_ATTRIBUTE_NONE || a.format > GFX_UINT4) {
 			continue;
 		}
-		const void* at = (const void*) (d->vertices.offset + a.offset + (size_t) first * s->stride);
+		const void* at = (const void*) (base + (GLintptr) (a.offset + (size_t) first * s->stride));
 		if (attributeFormats[a.format].integer) {
 			d->gl.VertexAttribIPointer(a.location, attributeFormats[a.format].size, attributeFormats[a.format].type, s->stride, at);
 		} else {
@@ -1095,7 +1098,9 @@ static bool ready(struct GglDev* d, bool compute) {
 	}
 	gglSync(d);
 	if (p->push) {
-		rangeBind(d, GFX_BINDINGS_MAX, GL_UNIFORM_BUFFER, GGL_BUF(d->pushRef.buffer)->name, (GLintptr) d->pushRef.offset, GFX_CONSTANTS_MAX);
+		GLintptr at;
+		GLuint const name = gglBufferAt(GGL_BUF(d->pushRef.buffer), d->pushRef.offset, &at);
+		rangeBind(d, GFX_BINDINGS_MAX, GL_UNIFORM_BUFFER, name, at, GFX_CONSTANTS_MAX);
 	}
 	for (int b = 0; b < GFX_BINDINGS_MAX; ++b) {
 		struct GglTex* t = d->slots[b].texture;
@@ -1121,8 +1126,11 @@ static bool ready(struct GglDev* d, bool compute) {
 				return false;
 			}
 			gglSendShared(d, buffer);
-			rangeBind(d, b, p->bindings[b] == GFX_BIND_UNIFORM ? GL_UNIFORM_BUFFER : GL_SHADER_STORAGE_BUFFER, buffer->name, (GLintptr) d->slots[b].ref.offset,
-			          (GLsizeiptr) d->slots[b].size);
+			{
+				GLintptr at;
+				GLuint const name = gglBufferAt(buffer, d->slots[b].ref.offset, &at);
+				rangeBind(d, b, p->bindings[b] == GFX_BIND_UNIFORM ? GL_UNIFORM_BUFFER : GL_SHADER_STORAGE_BUFFER, name, at, (GLsizeiptr) d->slots[b].size);
+			}
 			break;
 		case GFX_BIND_STORAGE_TEXTURE:
 			if (!t || !d->gl.BindImageTexture) {
@@ -1182,9 +1190,10 @@ void gglDrawIndexed(GfxDevice* device, int indices, int first, int vertexOffset)
 	}
 	attributes(d, base ? 0 : vertexOffset);
 	gglSendShared(d, b);
-	d->gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, b->name);
+	GLintptr from;
+	d->gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gglBufferAt(b, d->indices.offset, &from));
 	size_t const size = d->wideIndices ? 4 : 2;
-	const void* at = (const void*) (d->indices.offset + (size_t) first * size);
+	const void* at = (const void*) (from + (GLintptr) ((size_t) first * size));
 	GLenum const mode = topologies[d->state.topology < 6 ? d->state.topology : 0], type = d->wideIndices ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
 	if (base) {
 		d->gl.DrawElementsBaseVertex(mode, indices, type, at, vertexOffset);

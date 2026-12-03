@@ -47,26 +47,65 @@ static bool renderable(struct GglDev* d, enum GfxFormat format) {
 
 // ---- Turns and streams
 
-// Sends the turn's streams to GL, up to what the CPU has written, before the commands that read them. A
-// block's first send in a turn gives it new storage, so what the turn appends after that goes where GL
-// has written nothing. Drivers that track a buffer's written range (Mesa's freedreno, panfrost, v3d) can
-// then write it without waiting. Otherwise each append overlaps what earlier turns wrote while the
-// turn's draws read the block, and freedreno ends its batch each time. The turn's fence has already
-// shown that the GPU is done with the block.
+// Anything in a stream may be bound as a uniform or storage buffer, and GL places those at its own
+// alignment steps (powers of two).
+static size_t streamStep(const struct GglDev* d, size_t align) {
+	size_t const step = (size_t) (d->uniformAlign > d->storageAlign ? d->uniformAlign : d->storageAlign);
+	return align > step ? align : step;
+}
+
+// Sends the turn's streams to GL, up to what the CPU has written, before the commands that read them.
+// Where the driver can't map a block persistently, each send's bytes go to a GL buffer of their own,
+// with the storage given along with them (glBufferData), so a buffer a draw has read is never written
+// again in the turn. Writing a buffer while a draw may still read it is expensive for drivers. A tiler
+// only reads a pass's draws once the pass ends, so appending to a block the turn's draws have read
+// always hits this. Mali's GLES driver copied the whole block every time, mapped unsynchronized or not,
+// which made draws very slow, and freedreno ended its batch. A turn's buffers get storage again once its
+// fence shows the GPU is done with them.
 void gglSync(struct GglDev* d) {
 	struct GglTurn* t = &d->turns[d->turn];
 	for (int i = 0; i <= t->current && i < t->blockCount; ++i) {
 		struct GglBuf* b = t->blocks[i];
 		// A persistently mapped, coherent block already has what the CPU wrote.
-		if (b->used > b->sent && !b->persistent) {
-			d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
-			if (!b->sent) {
-				d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) b->size, NULL, GL_STREAM_DRAW);
+		if (b->used <= b->sent || b->persistent) {
+			continue;
+		}
+		if (b->segmentCount == b->segmentRoom) {
+			int const room = b->segmentRoom ? 2 * b->segmentRoom : 16;
+			struct GglSegment* more = realloc(b->segments, (size_t) room * sizeof *more);
+			if (!more) {
+				gfxFail(&d->base, "out of memory");
+				return;
 			}
-			d->gl.BufferSubData(GL_COPY_WRITE_BUFFER, (GLintptr) b->sent, (GLsizeiptr) (b->used - b->sent), b->bytes + b->sent);
-			b->sent = b->used;
+			memset(more + b->segmentRoom, 0, (size_t) (room - b->segmentRoom) * sizeof *more);
+			b->segments = more, b->segmentRoom = room;
+		}
+		struct GglSegment* s = &b->segments[b->segmentCount++];
+		if (!s->name) {
+			d->gl.GenBuffers(1, &s->name);
+		}
+		// Start from the alignment step at or before sent, so offsets in the new buffer keep the steps GL
+		// binds uniform and storage buffers at, which gglStream kept from the block's start. The bytes before
+		// sent have already gone and haven't changed.
+		size_t const step = streamStep(d, 256);
+		size_t const start = b->sent / step * step;
+		d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, s->name);
+		d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) (b->used - start), b->bytes + start, GL_STREAM_DRAW);
+		s->start = start, s->end = b->used;
+		b->sent = b->used;
+	}
+}
+
+GLuint gglBufferAt(const struct GglBuf* b, size_t offset, GLintptr* at) {
+	// Check the newest send first, since that's what draws are bound to now.
+	for (int i = b->segmentCount; i-- > 0;) {
+		if (offset >= b->segments[i].start && offset < b->segments[i].end) {
+			*at = (GLintptr) (offset - b->segments[i].start);
+			return b->segments[i].name;
 		}
 	}
+	*at = (GLintptr) offset;
+	return b->name;
 }
 
 // Makes a stream block. Where the driver has buffer storage, it's mapped persistently and coherently, so
@@ -93,13 +132,11 @@ static struct GglBuf* streamBlock(struct GglDev* d, size_t size) {
 			d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, b->name);
 		}
 	}
-	if (!b->persistent) {
-		if (!(b->bytes = malloc(size))) {
-			d->gl.DeleteBuffers(1, &b->name);
-			free(b);
-			return NULL;
-		}
-		d->gl.BufferData(GL_COPY_WRITE_BUFFER, (GLsizeiptr) size, NULL, GL_STREAM_DRAW);
+	// Otherwise the CPU keeps the bytes, and gglSync sends them in buffers of their own.
+	if (!b->persistent && !(b->bytes = malloc(size))) {
+		d->gl.DeleteBuffers(1, &b->name);
+		free(b);
+		return NULL;
 	}
 	d->used += size;
 	return b;
@@ -113,6 +150,13 @@ static void blockFree(struct GglDev* d, struct GglBuf* b) {
 	} else {
 		free(b->bytes);
 	}
+	for (int i = 0; i < b->segmentRoom; ++i) {
+		if (b->segments[i].name) {
+			gglBindingsForgetBuffer(d, b->segments[i].name);
+			d->gl.DeleteBuffers(1, &b->segments[i].name);
+		}
+	}
+	free(b->segments);
 	d->gl.DeleteBuffers(1, &b->name);
 	d->used -= b->size;
 	free(b);
@@ -121,10 +165,7 @@ static void blockFree(struct GglDev* d, struct GglBuf* b) {
 void* gglStream(GfxDevice* device, size_t size, size_t align, GfxRef* ref) {
 	struct GglDev* d = GGL(device);
 	struct GglTurn* t = &d->turns[d->turn];
-	// Anything in a stream may be bound as a uniform or storage buffer, and GL places those at its own
-	// alignment steps.
-	size_t step = (size_t) (d->uniformAlign > d->storageAlign ? d->uniformAlign : d->storageAlign);
-	step = align > step ? align : step;
+	size_t const step = streamStep(d, align);
 	struct GglBuf* b = t->current < t->blockCount ? t->blocks[t->current] : NULL;
 	size_t offset = b ? (b->used + step - 1) / step * step : 0;
 	if (!b || offset + size > b->size) {
@@ -189,6 +230,7 @@ static void turnNext(struct GglDev* d) {
 	}
 	for (int i = 0; i < t->blockCount; ++i) {
 		t->blocks[i]->used = t->blocks[i]->sent = 0;
+		t->blocks[i]->segmentCount = 0;
 	}
 	t->current = 0;
 	d->pushSent = false;
@@ -312,9 +354,10 @@ void gglCopyBuffer(GfxDevice* device, GfxRef to, GfxRef from, size_t size) {
 	struct GglDev* d = GGL(device);
 	gglSync(d);
 	gglSendShared(d, GGL_BUF(from.buffer));
-	d->gl.BindBuffer(GL_COPY_READ_BUFFER, GGL_BUF(from.buffer)->name);
-	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, GGL_BUF(to.buffer)->name);
-	d->gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr) from.offset, (GLintptr) to.offset, (GLsizeiptr) size);
+	GLintptr fromAt, toAt;
+	d->gl.BindBuffer(GL_COPY_READ_BUFFER, gglBufferAt(GGL_BUF(from.buffer), from.offset, &fromAt));
+	d->gl.BindBuffer(GL_COPY_WRITE_BUFFER, gglBufferAt(GGL_BUF(to.buffer), to.offset, &toAt));
+	d->gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, fromAt, toAt, (GLsizeiptr) size);
 }
 
 // ---- Textures
@@ -761,8 +804,9 @@ void gglReadBuffer(GfxDevice* device, GfxReadback* readback, GfxRef ref, size_t 
 	gglSync(d);
 	gglSendShared(d, GGL_BUF(ref.buffer));
 	packRoom(d, r, GL_COPY_WRITE_BUFFER, size);
-	d->gl.BindBuffer(GL_COPY_READ_BUFFER, GGL_BUF(ref.buffer)->name);
-	d->gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, (GLintptr) ref.offset, 0, (GLsizeiptr) size);
+	GLintptr at;
+	d->gl.BindBuffer(GL_COPY_READ_BUFFER, gglBufferAt(GGL_BUF(ref.buffer), ref.offset, &at));
+	d->gl.CopyBufferSubData(GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, at, 0, (GLsizeiptr) size);
 	if (r->fence) {
 		d->gl.DeleteSync(r->fence);
 	}

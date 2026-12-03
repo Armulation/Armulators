@@ -276,6 +276,14 @@ struct GglBuf {
 	bool stream;
 	uint8_t* bytes;
 	size_t used, sent;
+	// Without persistent mapping, each send's bytes go to a GL buffer of their own, which gets its storage
+	// along with them (start to end in the block) and is never written while a draw may read it. The
+	// buffers are kept for later turns.
+	struct GglSegment {
+		size_t start, end;
+		GLuint name;
+	}* segments;
+	int segmentCount, segmentRoom;
 	struct GglBuf *prev, *next;
 };
 
@@ -530,6 +538,9 @@ void gglFinish(GfxDevice* device);
 // commands.c
 void gglProgramFree(struct GglDev* d, struct GglProg* p);
 void gglPassRestore(struct GglDev* d);
+// Returns the GL buffer that holds a buffer's byte at offset, and sets at to the offset in it. That's the
+// buffer's own, or for a stream block without persistent mapping, the buffer of the send it went in.
+GLuint gglBufferAt(const struct GglBuf* b, size_t offset, GLintptr* at);
 // Resolves a rectangle of a multisampled texture into another, for a pass's resolve and gfxResolveTexture.
 void gglResolveRect(struct GglDev* d, struct GglTex* to, struct GglTex* from, const int rect[4]);
 // Call after something (an upload) binds a texture to GL_TEXTURE_2D on the active unit, so the units'
