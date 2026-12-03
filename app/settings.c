@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// The frontend's settings, in ~/.config/armgba/frontend.cfg, and the core's options, in
-// ~/.config/armgba/armgba.cfg: lines of key = "value".
+// The frontend's settings, in ~/.config/maggba/frontend.cfg, and the core's options, in
+// ~/.config/maggba/maggba.cfg: lines of key = "value".
 
 #include "frontend.h"
 #include "app-hooks.h"
@@ -411,7 +411,7 @@ void settingsWrite(void) {
 
 // The core's options.
 
-// One line of armgba.cfg, kept until the core names its options.
+// One line of maggba.cfg, kept until the core names its options.
 static void takeSaved(const char* key, const char* value) {
 	if (savedCount < OPTIONS_MAX) {
 		savedKeys[savedCount] = strdup(key);
@@ -420,7 +420,7 @@ static void takeSaved(const char* key, const char* value) {
 	}
 }
 
-// armgba.cfg's values, read before the core starts.
+// maggba.cfg's values, read before the core starts.
 void optionsReadSaved(void) {
 	char path[FILE_SIZE];
 	snprintf(path, sizeof(path), "%s/" APP_ID ".cfg", configDirectory);
@@ -446,7 +446,7 @@ static const char* sharedValue(int i) {
 	return gameOwn ? keptValue(i) : options[i].value;
 }
 
-// The core's options to armgba.cfg, each with its name, values and default in a comment above it.
+// The core's options to maggba.cfg, each with its name, values and default in a comment above it.
 void optionsWrite(void) {
 	if (!optionCount) {
 		return;
@@ -613,7 +613,7 @@ static void optionValues(struct Option* o, const struct retro_core_option_v2_def
 	}
 }
 
-// The core's options and their categories, as it defines them, each taking its value from armgba.cfg.
+// The core's options and their categories, as it defines them, each taking its value from maggba.cfg.
 // An option defined again takes its new choices.
 void optionsDefine(const struct retro_core_options_v2* definitions) {
 	for (const struct retro_core_option_v2_category* c = definitions->categories; c && c->key && categoryCount < 32; ++c) {

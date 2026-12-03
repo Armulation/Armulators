@@ -7,8 +7,8 @@
 // ways of drawing the picture, rows in the menus and settings, names. Each may be NULL; the app then
 // does what it does for any core.
 
-#ifndef ARMGBA_FRONTEND_APP_HOOKS_H
-#define ARMGBA_FRONTEND_APP_HOOKS_H
+#ifndef MAGGBA_FRONTEND_APP_HOOKS_H
+#define MAGGBA_FRONTEND_APP_HOOKS_H
 
 #include "frontend.h"
 

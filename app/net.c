@@ -1183,7 +1183,7 @@ static int freePlayers(int wanted, int* count) {
 	return -1;
 }
 
-// A player's hello: the same armGBA version is needed, and room in the game. The welcome carries
+// A player's hello: the same magGBA version is needed, and room in the game. The welcome carries
 // everything the player needs to play the host's game as the host has it.
 static void hostHello(struct Connection* c, const uint8_t* p, size_t size) {
 	struct retro_system_info info;
@@ -1802,7 +1802,7 @@ static struct NetHost found[NET_HOSTS_MOST];
 static int foundCount;
 static Uint32 probedAt, scannedAt;
 
-// Android drops broadcasts unless the app asks for them (Armgba.java), which a host does.
+// Android drops broadcasts unless the app asks for them (Maggba.java), which a host does.
 static void hearBroadcasts(bool on) {
 #ifdef __ANDROID__
 	JNIEnv* const env = SDL_AndroidGetJNIEnv();

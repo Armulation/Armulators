@@ -1,6 +1,6 @@
-# Armulators
+# Magulators
 
-Code shared by armGBA, armN64 and armPSX.
+Code shared by magGBA, magN64 and magPSX.
 
 - `emit/a64`, `emit/x64`, `emit/a32`: header-only AArch64, x86-64 and ARMv7 code generators for the
   recompilers.
@@ -24,10 +24,10 @@ Code shared by armGBA, armN64 and armPSX.
 An emulator takes it as a submodule and adds it with `add_subdirectory`:
 
 ```cmake
-add_subdirectory(armulators)
-target_link_libraries(cpu PRIVATE armulators-emit)
-target_link_libraries(core_libretro PRIVATE armulators-libretro)
-target_link_options(core_libretro PRIVATE -Wl,--version-script=${ARMULATORS_LINK_SCRIPT})
+add_subdirectory(magulators)
+target_link_libraries(cpu PRIVATE magulators-emit)
+target_link_libraries(core_libretro PRIVATE magulators-libretro)
+target_link_options(core_libretro PRIVATE -Wl,--version-script=${MAGULATORS_LINK_SCRIPT})
 ```
 
 The app is added from the emulator's own CMakeLists.txt, with its core's sources and its hooks:
@@ -35,8 +35,8 @@ The app is added from the emulator's own CMakeLists.txt, with its core's sources
 ```cmake
 option(EMU_APP "Build the standalone app" OFF)
 if(EMU_APP)
-	add_subdirectory(armulators)
-	armulators_app(emu-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
+	add_subdirectory(magulators)
+	magulators_app(emu-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES ${LIBRETRO_SOURCES} app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro LIBS emu)
 endif()
 ```
@@ -52,8 +52,8 @@ recording uses immediate downloads to preserve frame order. RetroArch uses its e
 For reproducible timing, `--benchmark FRAMES CSV game` runs every frame without pacing and
 writes run/presentation times and image dimensions. `--benchmark-paced` keeps normal pacing.
 
-Its AppImages are built from the emulator's folder with `armulators/package/appimage/build.sh`, then
-`package.sh` beside it, and its APK with `armulators/package/android/build.sh`.
+Its AppImages are built from the emulator's folder with `magulators/package/appimage/build.sh`, then
+`package.sh` beside it, and its APK with `magulators/package/android/build.sh`.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
 (`LICENSE`), except `libretro/libretro.h` and `libretro/libretro_vulkan.h` (MIT, their own headers),
