@@ -262,7 +262,7 @@ static VkClearValue clearOf(const struct VkTex* t, const float value[4]) {
 		v.depthStencil = (VkClearDepthStencilValue) { value[0], (uint32_t) value[1] };
 	} else {
 		for (int i = 0; i < 4; ++i) {
-			if (t->format == GFX_FORMAT_R16UI || t->format == GFX_FORMAT_R32UI) {
+			if (t->format == GFX_FORMAT_R16UI || t->format == GFX_FORMAT_R32UI || t->format == GFX_FORMAT_RG32UI) {
 				v.color.uint32[i] = (uint32_t) value[i];
 			} else {
 				v.color.float32[i] = value[i];

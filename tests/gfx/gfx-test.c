@@ -27,6 +27,7 @@
 #include "small.comp.h"
 #include "half.comp.h"
 #include "gather.frag.h"
+#include "pairs.frag.h"
 #include "screen.vert.h"
 #include "textured.frag.h"
 
@@ -519,6 +520,43 @@ static void testGather(GfxDevice* d, struct Programs* p, GfxReadback* r) {
 	gfxDestroyTexture(d, t);
 	gfxDestroyTexture(d, out);
 	gfxDestroyProgram(d, gather);
+}
+
+// A texture with two 32-bit integers per pixel (RG32UI) is uploaded, sampled, cleared, drawn into (the left
+// half) and read back.
+static void testPairs(GfxDevice* d, struct Programs* p, GfxReadback* r) {
+	(void) p;
+	GfxProgram* pairs = gfxCreateProgram(d, &(struct GfxProgramInfo) { .vertex = GFX_CODE(screen_vert), .fragment = GFX_CODE(pairs_frag),
+	                                                                    .bindings = { [0] = GFX_BIND_TEXTURE }, .name = "pairs" });
+	CHECK(pairs, "no pairs program: %s", gfxError(d));
+	if (!pairs) {
+		return;
+	}
+	GfxTexture* out = target(d, 8, 8, GFX_FORMAT_RG32UI);
+	GfxTexture* t = gfxCreateTexture(d, &(struct GfxTextureInfo) { 2, 2, GFX_FORMAT_RG32UI, GFX_TEXTURE_SAMPLED, 1 });
+	static const uint32_t texels[2][2][2] = { { { 0x80000000u, 0x7FFFFFF0u }, { 0x80000010u, 0x7FFFFF00u } },
+		                                      { { 0x80000100u, 0x7FFFF000u }, { 0x80001000u, 0x7FFF0000u } } };
+	gfxUploadTexture(d, t, 0, 0, 2, 2, texels, 0);
+	beginCleared(d, out, 7, 9, 0, 0);
+	gfxUse(d, pairs, &(struct GfxState) { 0 });
+	gfxBindTexture(d, 0, t, (struct GfxSampler) { 0 });
+	gfxScissor(d, 0, 0, 4, 8);
+	gfxDraw(d, 3, 0);
+	gfxEndPass(d);
+	const uint32_t* px = (const uint32_t*) readAll(d, r, out, 8, 8);
+	CHECK(px, "no readback");
+	static const struct {
+		int x, y;
+		uint32_t pair[2];
+	} wanted[] = { { 2, 3, { 0x80000102u, 0x7FFFF003u } }, { 3, 2, { 0x80000013u, 0x7FFFFF02u } }, { 6, 1, { 7, 9 } } };
+	for (size_t i = 0; px && i < sizeof wanted / sizeof *wanted; ++i) {
+		const uint32_t* got = px + ((size_t) wanted[i].y * 8 + (size_t) wanted[i].x) * 2;
+		CHECK(got[0] == wanted[i].pair[0] && got[1] == wanted[i].pair[1], "RG32UI at %d,%d: 0x%08x 0x%08x, not 0x%08x 0x%08x", wanted[i].x,
+		      wanted[i].y, got[0], got[1], wanted[i].pair[0], wanted[i].pair[1]);
+	}
+	gfxDestroyTexture(d, t);
+	gfxDestroyTexture(d, out);
+	gfxDestroyProgram(d, pairs);
 }
 
 static void testTextures(GfxDevice* d, struct Programs* p, GfxReadback* r) {
@@ -1018,7 +1056,7 @@ static void run(const char* name, bool noDynamicRendering, bool noPushDescriptor
 	GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 	if (programs(d, &p) && r) {
 		void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
-			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
+			testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testCompute, testSmallStorage, testSmallMath, testGather, testClearRect, testCopies,
 			testFrames, testPrepare, testDynamic, testMemory, testTimers, testResolve, testFetch,
 		};
 		for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
@@ -1169,7 +1207,7 @@ static void runGl(const char* name, bool es) {
 		GfxReadback* r = gfxCreateReadback(d, W * H * 4);
 		if (programs(d, &p) && r) {
 			void (*const tests[])(GfxDevice*, struct Programs*, GfxReadback*) = {
-				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testUploadInPass, testSpecs, testClearRect,
+				testNoVertices, testClear, testTriangles, testDepth, testBlend, testTextures, testPairs, testUploadInPass, testSpecs, testClearRect,
 				testCopies, testFrames, testMemory, testTimers, testResolve, testFetch,
 			};
 			for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {

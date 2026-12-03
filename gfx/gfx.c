@@ -63,7 +63,7 @@ void gfxFail(GfxDevice* d, const char* format, ...) {
 int gfxFormatBytes(enum GfxFormat format) {
 	static const int bytes[GFX_FORMATS] = {
 		[GFX_FORMAT_RGBA8] = 4, [GFX_FORMAT_BGRA8] = 4, [GFX_FORMAT_RGB565] = 2, [GFX_FORMAT_R8] = 1, [GFX_FORMAT_R16UI] = 2,
-		[GFX_FORMAT_R32UI] = 4, [GFX_FORMAT_R32F] = 4, [GFX_FORMAT_RGBA16F] = 8,
+		[GFX_FORMAT_R32UI] = 4, [GFX_FORMAT_RG32UI] = 8, [GFX_FORMAT_R32F] = 4, [GFX_FORMAT_RGBA16F] = 8,
 	};
 	return format > GFX_FORMAT_NONE && format < GFX_FORMATS ? bytes[format] : 0;
 }

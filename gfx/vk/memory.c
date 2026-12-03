@@ -261,7 +261,7 @@ static bool formatCan(struct VkDev* d, VkFormat format, VkFormatFeatureFlags wan
 }
 
 static bool isInteger(enum GfxFormat format) {
-	return format == GFX_FORMAT_R16UI || format == GFX_FORMAT_R32UI;
+	return format == GFX_FORMAT_R16UI || format == GFX_FORMAT_R32UI || format == GFX_FORMAT_RG32UI;
 }
 
 struct VkTex* gvkTextureMake(struct VkDev* d, const struct GfxTextureInfo* info) {

@@ -51,6 +51,8 @@ enum GfxFormat {
 	GFX_FORMAT_R8,
 	GFX_FORMAT_R16UI,
 	GFX_FORMAT_R32UI,
+	// Two 32-bit unsigned integers per pixel.
+	GFX_FORMAT_RG32UI,
 	GFX_FORMAT_R32F,
 	GFX_FORMAT_RGBA16F,
 	// 32-bit float depth.
