@@ -33,6 +33,9 @@ Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqN64, arqNES,
   directions (each with an alternate), and core options and controls kept for one game. An emulator
   names it and its systems in an `app.cmake` (with its controller defaults, `APP_PAD` and
   `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
+  Each emulator has its own accent color (`APP_ACCENT`), which its icons' "ARQ" is drawn in too:
+  arqGBA Blue, arqSNES Purple, arqNES Red, arqN64 Green, arqPSX Gray, arqSAT Brown, arqGEN Cyan,
+  arqATR Yellow and arqJAG Orange.
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way.
 - `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
