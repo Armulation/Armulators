@@ -125,7 +125,7 @@ function(arqulators_app TARGET)
 		set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME ${APP_ID})
 	endif()
 	target_include_directories(${TARGET} PRIVATE ${app} ${ARG_INCLUDES} ${SDL2_INCLUDE_DIR} ${out})
-	target_link_libraries(${TARGET} ${ARG_LIBS} arqulators-libretro arqulators-rcheevos ${archive} ${SDL2_LIBRARY} m z ${CMAKE_DL_LIBS})
+	target_link_libraries(${TARGET} ${ARG_LIBS} arqulators-libretro arqulators-rcheevos ${archive} ${SDL2_LIBRARY} ZLIB::ZLIB m ${CMAKE_DL_LIBS})
 	target_compile_options(${TARGET} PRIVATE -O2)
 	# Load the platform's Vulkan driver at runtime, using the core's vendored API headers.
 	if(ARG_VULKAN_INCLUDE_DIR)

@@ -56,11 +56,12 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   `tools/spirv`, into headers the renderer includes, with each shader's GLSL for gfx's GL backend beside
   it (by SPIRV-Cross). `arqulators_glslang()` (`cmake/glslang.cmake`)
   makes `arqulators-glslang`, glslang for a core that compiles shaders as it runs.
-- `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its
-  README), libchdr (`deps/libchdr`, with its zstd, LZMA and miniz) for CHDs, LZ4 (`deps/lz4`) for
-  compressed RAM, stb_vorbis and dr_mp3 (`deps/audio`) for compressed audio tracks, glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's
-  Vulkan Memory Allocator 3.5.0 (`deps/vma`) and SPIRV-Cross's GLSL backend (`deps/SPIRV-Cross`, a build
-  tool's only).
+- `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its README),
+  zlib 1.3.2 (`deps/zlib`, built static with `ARQULATORS_STATIC_ZLIB` for builds without a system zlib),
+  libchdr (`deps/libchdr`, with its zstd, LZMA and miniz) for CHDs, LZ4 (`deps/lz4`) for compressed RAM,
+  stb_vorbis and dr_mp3 (`deps/audio`) for compressed audio tracks, glslang 16.5.0 (`deps/glslang`, its
+  README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's Vulkan Memory Allocator 3.5.0 (`deps/vma`) and
+  SPIRV-Cross's GLSL backend (`deps/SPIRV-Cross`, a build tool's only).
 - `tests/`: Arqulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`
   in `build`).
 
@@ -73,8 +74,10 @@ target_link_libraries(core_libretro PRIVATE arqulators-libretro)
 target_link_options(core_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT})
 ```
 
-Its other libraries (`arqulators-gb`, `arqulators-disc`, `arqulators-archive`, libchdr's `chdr-static`)
-are built only for an emulator that links them.
+Its other libraries (`arqulators-gb`, `arqulators-disc`, `arqulators-archive`, zlib's `ZLIB::ZLIB`,
+libchdr's `chdr-static`) are built only for an emulator that links them. An emulator links `ZLIB::ZLIB`
+for zlib, not `z`: the system's zlib, or with `-DARQULATORS_STATIC_ZLIB=ON` the one in `deps/zlib`, built
+static.
 
 The app is added from the emulator's own CMakeLists.txt, with its core's sources and its hooks:
 
@@ -113,13 +116,13 @@ target_link_libraries(renderer PRIVATE arqulators-glslang)
 has C++, otherwise as a build of its own with the machine's compilers (`tools/spirv`), or not at all
 when `ARQULATORS_SPIRV_TOOL` names one.
 
-Licensed under the GNU General Public License, version 2 or (at your option) any later version
-(`LICENSE`), with the parts of `gb/` that follow SameBoy under its Expat license too
-(`LICENSES/SameBoy.txt`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own
-headers), `app/stb_truetype.h` (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's
-Snapdragon Game Super Resolution: `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font
-License 1.1, `LICENSES/OFL-1.1.txt`) and `deps/`: glslang under the licenses in `deps/glslang`, the
-Vulkan headers in `deps/vulkan` and SPIRV-Cross in `deps/SPIRV-Cross` Apache-2.0 OR MIT (SPIRV-Cross's
-Khronos headers under their own, in `deps/SPIRV-Cross/LICENSES`), libchdr BSD-3-Clause
-(`deps/libchdr/LICENSE.txt`, its zstd BSD and its LZMA and miniz public domain and MIT), LZ4 BSD-2-Clause
-(`deps/lz4/LICENSE`), and the rest MIT and public domain, as each file states.
+Licensed under the GNU General Public License, version 2 or (at your option) any later version (`LICENSE`),
+with the parts of `gb/` that follow SameBoy under its Expat license too (`LICENSES/SameBoy.txt`), except
+`libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own headers), `app/stb_truetype.h`
+(public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's Snapdragon Game Super Resolution:
+`LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font License 1.1,
+`LICENSES/OFL-1.1.txt`) and `deps/`: glslang under the licenses in `deps/glslang`, the Vulkan headers in
+`deps/vulkan` and SPIRV-Cross in `deps/SPIRV-Cross` Apache-2.0 OR MIT (SPIRV-Cross's Khronos headers under
+their own, in `deps/SPIRV-Cross/LICENSES`), libchdr BSD-3-Clause (`deps/libchdr/LICENSE.txt`, its zstd BSD and
+its LZMA and miniz public domain and MIT), LZ4 BSD-2-Clause (`deps/lz4/LICENSE`), zlib under the zlib license
+(`deps/zlib/LICENSE`), and the rest MIT and public domain, as each file states.

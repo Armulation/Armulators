@@ -10,9 +10,34 @@ target_include_directories(arqulators-emit INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}
 add_library(arqulators-common INTERFACE)
 target_include_directories(arqulators-common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
+# zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
+# system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
+# built static, for builds without a sysroot or a system zlib.
+option(ARQULATORS_STATIC_ZLIB "Build zlib from deps/zlib, static, instead of using the system's" OFF)
+if(NOT TARGET ZLIB::ZLIB)
+	if(ARQULATORS_STATIC_ZLIB)
+		add_library(arqulators-zlib STATIC EXCLUDE_FROM_ALL deps/zlib/adler32.c deps/zlib/compress.c deps/zlib/crc32.c
+			deps/zlib/deflate.c deps/zlib/gzclose.c deps/zlib/gzlib.c deps/zlib/gzread.c deps/zlib/gzwrite.c
+			deps/zlib/infback.c deps/zlib/inffast.c deps/zlib/inflate.c deps/zlib/inftrees.c deps/zlib/trees.c
+			deps/zlib/uncompr.c deps/zlib/zutil.c)
+		target_include_directories(arqulators-zlib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/deps/zlib)
+		# What zlib's own build writes into zconf.h; public, as it decides z_off_t for every user too.
+		include(CheckIncludeFile)
+		check_include_file(unistd.h ARQULATORS_HAVE_UNISTD_H)
+		check_include_file(stdarg.h ARQULATORS_HAVE_STDARG_H)
+		target_compile_definitions(arqulators-zlib PUBLIC $<$<BOOL:${ARQULATORS_HAVE_UNISTD_H}>:HAVE_UNISTD_H=1>
+			$<$<BOOL:${ARQULATORS_HAVE_STDARG_H}>:HAVE_STDARG_H=1>)
+		target_compile_options(arqulators-zlib PRIVATE -w -O2)
+		set_target_properties(arqulators-zlib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+		add_library(ZLIB::ZLIB ALIAS arqulators-zlib)
+	else()
+		find_package(ZLIB REQUIRED)
+		set_target_properties(ZLIB::ZLIB PROPERTIES IMPORTED_GLOBAL TRUE)  # (seen by the emulator too)
+	endif()
+endif()
+
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
 # files and reporting a game that didn't load (files), and the NTSC and PAL composite filter.
-find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
 	libretro/files.c libretro/composite.c)
