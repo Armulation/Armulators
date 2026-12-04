@@ -10,6 +10,10 @@ target_include_directories(arqulators-emit INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}
 add_library(arqulators-common INTERFACE)
 target_include_directories(arqulators-common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
+# The ARM CPU (cpu/arm): include files an emulator builds into its own sources with its bus defined.
+add_library(arqulators-arm INTERFACE)
+target_include_directories(arqulators-arm INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cpu/arm)
+
 # zlib, as ZLIB::ZLIB for Arqulators' libretro pieces, its archive reading and the emulators: the
 # system's, or with ARQULATORS_STATIC_ZLIB zlib 1.3.2 from deps/zlib (unchanged from the release),
 # built static, for builds without a sysroot or a system zlib.

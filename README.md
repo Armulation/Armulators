@@ -14,6 +14,9 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   keyed by it (arqATR, arqSAT), header-only.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
+- `cpu/arm`: the ARM7TDMI's exact interpreter and decoder, from arqGBA (`arqulators-arm`): include files the
+  emulator builds with its bus defined as macros, so the bus is inlined (`arm.h` lists the CPU's state and
+  the include files, `arm-step.inc` the bus macros).
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
   WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
   a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
