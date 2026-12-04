@@ -2,11 +2,15 @@
 
 Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqN64, arqNES, arqPSX, arqSAT and arqSNES.
 
+`docs/STRUCTURE.md` says what goes here and what stays in an emulator, how a shared chip is written,
+the modes, how hardware behaviour is decided, and how shared code is changed.
+
 - `emit/a64`, `emit/x64`, `emit/a32`: header-only AArch64, x86-64 and ARMv7 code generators for the
   recompilers (the ARMv7 one also for ARMv6, the 3DS's). `emit/a64emit.h` is another AArch64 generator,
   counted in instructions, that arqSAT's and arqGEN's SH-2 recompilers are written in, and
   `emit/x64a64.h` its operations as x86-64 code, so those recompilers run on x86-64 as they are.
-- `common/crc32.h`: the CRC-32 (zip's, PNG's and the game databases'), header-only.
+- `common/crc32.h`: the CRC-32 (zip's, PNG's and the game databases'), header-only; `common/sha256.h`:
+  SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
 - `disc/`: compact discs, for arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin,
@@ -14,7 +18,8 @@ Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqN64, arqNES,
   contents and their subchannel, with the PlayStation's own handling (Mode 1 read as Mode 2 Form 1, a
   LibCrypt .sbi, a .ppf) for arqPSX. `archive.h` opens a disc in a .zip or .7z one of four ways: read in
   place (`inplace.c`, through points kept every 2 MiB), or unpacked into RAM, into RAM LZ4-compressed, or
-  to storage (`unpack.c`).
+  to storage (`unpack.c`). `inplace.c` alone is `arqulators-zip`, for other files a game brings in its
+  zip (arqSNES's MSU-1 tracks).
 - `libretro/`: libretro.h and what a libretro core needs beside its emulator: core options for new
   and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS), worker
   threads (`workers`), stick calibration (`stick`), which learns how far a stick reaches all the
