@@ -30,11 +30,11 @@ static void ARM(step)(ARM_CTX ctx) {
 	if (thumb) {
 		cpu->r[15] += 2;
 		cpu->prefetch[1] = ARM_FETCH(ctx, cpu->r[15], true);
-		decodeThumb(&in, cpu->r[15] - 4, (uint16_t) opcode);
+		ARM(decodeThumb)(&in, cpu->r[15] - 4, (uint16_t) opcode);
 	} else {
 		cpu->r[15] += 4;
 		cpu->prefetch[1] = ARM_FETCH(ctx, cpu->r[15], false);
-		decodeArm(&in, cpu->r[15] - 8, opcode);
+		ARM(decodeArm)(&in, cpu->r[15] - 8, opcode);
 	}
 	if (in.cond == COND_AL || ARM(passes)(cpu->cpsr, in.cond)) {
 		ARM(stepExecute)(ctx, &in);

@@ -21,7 +21,7 @@
 #define ARM_COPROCESSOR 0
 #endif
 
-static uint32_t ARM(ror32)(uint32_t value, unsigned rotate) {
+static uint32_t ARM(rotateImmediate)(uint32_t value, unsigned rotate) {
 	rotate &= 31;
 	return rotate ? (value >> rotate) | (value << (32 - rotate)) : value;
 }
@@ -47,7 +47,7 @@ static void ARM(regOperand)(struct Operand* op, int rm, int type, int amount) {
 static void ARM(decodeShifter)(struct Operand* op, uint32_t opcode) {
 	if (opcode & 0x02000000) {
 		int rotate = (opcode >> 7) & 0x1E;
-		ARM(immOperand)(op, ARM(ror32)(opcode & 0xFF, rotate));
+		ARM(immOperand)(op, ARM(rotateImmediate)(opcode & 0xFF, rotate));
 		op->immRotated = rotate != 0;
 		return;
 	}
