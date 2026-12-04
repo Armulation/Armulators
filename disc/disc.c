@@ -14,6 +14,7 @@
 #include <miniz.h>
 #include "disc.h"
 #include "archive.h"
+#include "discaudio.h"
 
 // Disc images: .cue sheets with their .bin files, CloneCD .ccd files with their .img (and .sub), .iso
 // (one track of 2048-byte sectors), .chd, .mds/.mdf, .ecm, a PlayStation .pbp, and .m3u lists of any
@@ -35,7 +36,7 @@ static FILE* discFopen(const char* path, const char* mode) {
 	return f ? f : fopen(path, mode);
 }
 
-enum { FORMAT_AUDIO, FORMAT_MODE1, FORMAT_MODE1_RAW, FORMAT_MODE2_RAW };
+enum { FORMAT_AUDIO = DISC_FORMAT_AUDIO, FORMAT_MODE1 = DISC_FORMAT_MODE1_2048, FORMAT_MODE1_RAW = DISC_FORMAT_MODE1, FORMAT_MODE2_RAW = DISC_FORMAT_MODE2 };
 
 struct Track {
 	int format;
@@ -46,6 +47,9 @@ struct Track {
 	int64_t fileOffset;    // bytes (.bin) or frames (.chd) of the first INDEX 01 sector
 	int sectorSize;
 	bool audioMsbFirst;
+	struct DiscAudio* audio;  // a compressed audio file's decoder (discaudio.h), or NULL
+	int32_t loop;             // a cue sheet's REM LOOP, sectors into the track (-1: none)
+	bool noLoop;              // its REM NOLOOP
 	int subMode;  // the subchannel the image records for it: SUB_NONE, SUB_RW (deinterleaved) or SUB_RW_RAW
 };
 
@@ -98,6 +102,7 @@ struct Disc {
 	uint8_t* fileData[100];
 	size_t fileSize[100];
 	struct Ecm* ecm[100];
+	struct DiscAudio* audio[100];  // the files that are compressed audio
 	struct Track tracks[100];
 	int first, last;
 	int32_t total;
@@ -222,12 +227,18 @@ static bool loadHunk(struct Disc* d, int64_t hunk) {
 	return d->hunkNumber == hunk;
 }
 
+static struct Disc* newDisc(void) {
+	struct Disc* d = calloc(1, sizeof *d);
+	for (int i = 0; i < 100; i++) d->tracks[i].loop = -1;
+	return d;
+}
+
 static struct Disc* openChd(const char* path) {
 	chd_file* chd;
 	if (chd_open(path, CHD_OPEN_READ, NULL, &chd) != CHDERR_NONE) {
 		return NULL;
 	}
-	struct Disc* d = calloc(1, sizeof *d);
+	struct Disc* d = newDisc();
 	d->chd = chd;
 	d->hunkBytes = chd_get_header(chd)->hunkbytes;
 	d->hunks = chd_get_header(chd)->totalhunks;
@@ -255,8 +266,11 @@ static struct Disc* openChd(const char* path) {
 		if (!strncmp(type, "AUDIO", 5)) {
 			t->format = FORMAT_AUDIO;
 			t->control = 0;
-		} else if (!strncmp(type, "MODE1_RAW", 9) || !strncmp(type, "MODE1", 5)) {
+		} else if (!strncmp(type, "MODE1_RAW", 9)) {
 			t->format = FORMAT_MODE1_RAW;
+			t->control = SUBQ_CTRLF_DATA;
+		} else if (!strncmp(type, "MODE1", 5)) {
+			t->format = FORMAT_MODE1;  // 2048 bytes of each frame
 			t->control = SUBQ_CTRLF_DATA;
 		} else {
 			t->format = FORMAT_MODE2_RAW;
@@ -410,6 +424,8 @@ static void eccBlock(const uint8_t* src, uint32_t majorCount, uint32_t minorCoun
 	}
 }
 
+static pthread_once_t eccedcOnce = PTHREAD_ONCE_INIT;
+
 static void eccMake(uint8_t* sector, bool zeroAddress) {
 	uint8_t address[4];
 	memcpy(address, sector + 12, 4);
@@ -417,6 +433,14 @@ static void eccMake(uint8_t* sector, bool zeroAddress) {
 	eccBlock(sector + 0xC, 86, 24, 2, 86, sector + 0x81C);
 	eccBlock(sector + 0xC, 52, 43, 86, 88, sector + 0x8C8);
 	memcpy(sector + 12, address, 4);
+}
+
+// The EDC and ECC of a Mode 1 sector whose sync, header and 2048 bytes are in place (ECMA-130, 14.3 to 14.6 and annex A).
+static void mode1Parity(uint8_t* sector) {
+	pthread_once(&eccedcOnce, eccedcInit);
+	memset(sector + 0x814, 0, 8);
+	edcBlock(sector, 0x810, sector + 0x810);
+	eccMake(sector, false);
 }
 
 struct Reader {
@@ -448,7 +472,7 @@ static void readerSkip(struct Reader* r, int64_t n) {
 }
 
 static struct Ecm* ecmIndex(FILE* f) {
-	if (!edcLut[1]) eccedcInit();
+	pthread_once(&eccedcOnce, eccedcInit);
 	struct Ecm* e = calloc(1, sizeof *e);
 	struct Reader* r = malloc(sizeof *r);
 	if (!e || !r) goto fail;
@@ -502,8 +526,7 @@ static bool ecmSector(const struct Ecm* e, const struct EcmRecord* r, int64_t in
 	if (r->type == 1) {
 		sector[0x0F] = 1;
 		if (fread(sector + 0x0C, 1, 3, e->f) != 3 || fread(sector + 0x10, 1, 0x800, e->f) != 0x800) return false;
-		edcBlock(sector, 0x810, sector + 0x810);
-		eccMake(sector, false);
+		mode1Parity(sector);
 		return true;
 	}
 	sector[0x0F] = 2;
@@ -571,14 +594,41 @@ static FILE* openImage(struct Disc* d, const char* name, int64_t* size) {
 	return f;
 }
 
+// A WAVE file's samples: where its data chunk starts and how long it is. 16-bit stereo PCM at 44100 Hz only.
+static bool wavData(FILE* file, int64_t* offset, int64_t* size) {
+	uint8_t head[12], chunk[8], format[16];
+	if (fseek(file, 0, SEEK_SET) || fread(head, 1, 12, file) != 12 || memcmp(head, "RIFF", 4) || memcmp(head + 8, "WAVE", 4)) {
+		return false;
+	}
+	bool known = false;
+	while (fread(chunk, 1, 8, file) == 8) {
+		uint32_t length = (uint32_t) chunk[4] | chunk[5] << 8 | chunk[6] << 16 | (uint32_t) chunk[7] << 24;
+		if (!memcmp(chunk, "fmt ", 4)) {
+			if (length < 16 || fread(format, 1, 16, file) != 16) {
+				return false;
+			}
+			known = format[0] == 1 && format[1] == 0 && format[2] == 2 && (format[4] | format[5] << 8 | format[6] << 16) == 44100 && format[14] == 16;
+			fseek(file, (long) (length - 16 + (length & 1)), SEEK_CUR);
+		} else if (!memcmp(chunk, "data", 4)) {
+			*offset = ftell(file);
+			*size = length;
+			return known;
+		} else {
+			fseek(file, (long) (length + (length & 1)), SEEK_CUR);
+		}
+	}
+	return false;
+}
+
 // A cue sheet read from f (closed here); its files are named from path.
 static struct Disc* openCueFile(FILE* f, const char* path) {
 	if (!f) return NULL;
-	struct Disc* d = calloc(1, sizeof *d);
-	struct { FILE* file; int64_t size; int32_t index0, index1; int pregap, postgap; } info[100];
+	struct Disc* d = newDisc();
+	struct { FILE* file; struct DiscAudio* audio; int64_t base, size; int32_t index0, index1; int pregap, postgap; } info[100];
 	memset(info, 0, sizeof info);
 	FILE* current = NULL;
-	int64_t currentSize = 0;
+	struct DiscAudio* currentAudio = NULL;
+	int64_t currentSize = 0, currentBase = 0;
 	int track = 0;
 	char line[1024];
 	while (fgets(line, sizeof line, f)) {
@@ -589,10 +639,24 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 		if (!strcmp(key, "FILE")) {
 			char* name = nextToken(&p);
 			if (!name) continue;
+			char* type = nextToken(&p);
 			char full[1024];
 			pathNextTo(full, sizeof full, path, name);
 			current = openImage(d, full, &currentSize);
 			if (!current) {
+				fclose(f);
+				discClose(d);
+				return NULL;
+			}
+			// A compressed audio file, whatever the sheet calls it (often WAVE), is decoded as it's read; a
+			// WAVE file's samples are its data chunk.
+			uint64_t bytes = 0;
+			currentAudio = discAudioOpen(full, &bytes);
+			currentBase = 0;
+			if (currentAudio) {
+				d->audio[d->fileCount - 1] = currentAudio;
+				currentSize = (int64_t) bytes;
+			} else if (type && !strcasecmp(type, "WAVE") && !wavData(current, &currentBase, &currentSize)) {
 				fclose(f);
 				discClose(d);
 				return NULL;
@@ -608,6 +672,8 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 			if (!d->first) d->first = track;
 			d->last = track;
 			info[track].file = current;
+			info[track].audio = currentAudio;
+			info[track].base = currentBase;
 			info[track].size = currentSize;
 			info[track].index0 = -1;
 			info[track].index1 = -1;
@@ -642,6 +708,15 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 		} else if (!strcmp(key, "POSTGAP") && track) {
 			char* at = nextToken(&p);
 			if (at) info[track].postgap = msf(at);
+		} else if (!strcmp(key, "REM") && track) {
+			// MD+ and MSU-MD's loop points (arqGEN's MegaSD)
+			char* what = nextToken(&p);
+			if (what && !strcasecmp(what, "LOOP")) {
+				char* at = nextToken(&p);
+				if (at) d->tracks[track].loop = atoi(at);
+			} else if (what && !strcasecmp(what, "NOLOOP")) {
+				d->tracks[track].noLoop = true;
+			}
 		} else if (!strcmp(key, "FLAGS") && track) {
 			char* flag;
 			while ((flag = nextToken(&p))) {
@@ -660,11 +735,12 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 	for (int i = d->first; i <= d->last; i++) {
 		struct Track* t = &d->tracks[i];
 		t->file = info[i].file;
+		t->audio = info[i].audio;
 		if (info[i].index1 < 0) info[i].index1 = info[i].index0 < 0 ? 0 : info[i].index0;
 		t->pregap = info[i].pregap + (i == d->first ? 150 : 0);
 		t->pregapDv = info[i].index0 >= 0 ? info[i].index1 - info[i].index0 : 0;
 		t->postgap = info[i].postgap;
-		t->fileOffset = (int64_t) info[i].index1 * t->sectorSize;
+		t->fileOffset = info[i].base + (int64_t) info[i].index1 * t->sectorSize;
 		int32_t end;
 		if (i < d->last && info[i + 1].file == info[i].file) {
 			end = info[i + 1].index0 >= 0 ? info[i + 1].index0 : info[i + 1].index1;
@@ -984,7 +1060,7 @@ static struct Disc* openCcd(const char* path) {
 	}
 	fclose(f);
 	if (sessions != 1 || scrambled) return NULL;
-	struct Disc* d = calloc(1, sizeof *d);
+	struct Disc* d = newDisc();
 	int32_t trackLba[101];
 	bool have[101] = { false };
 	int discType = DISC_TYPE_CD_XA;
@@ -1119,7 +1195,7 @@ static int pbpCount(const char* path) {
 static struct Disc* openPbp(const char* path, int index) {
 	FILE* f = discFopen(path, "rb");
 	if (!f) return NULL;
-	struct Disc* d = calloc(1, sizeof *d);
+	struct Disc* d = newDisc();
 	d->pbp = f;
 	d->files[d->fileCount++] = f;
 	d->pbpBlock = -1;
@@ -1200,7 +1276,7 @@ static uint16_t le16(const uint8_t* b) {
 static struct Disc* openMds(const char* path) {
 	size_t size;
 	uint8_t* mds = readAll(path, &size);
-	struct Disc* d = calloc(1, sizeof *d);
+	struct Disc* d = newDisc();
 	if (!mds || size < 0x58 || memcmp(mds, "MEDIA DESCRIPTOR\x01", 17) || le16(mds + 0x12) > 2 || le16(mds + 0x14) != 1) goto fail;
 	uint32_t session = le32(mds + 0x50);
 	if (session > size || size - session < 24) goto fail;
@@ -1322,7 +1398,7 @@ fail:
 
 // A .ecm by itself: one data track.
 static struct Disc* openEcm(const char* path) {
-	struct Disc* d = calloc(1, sizeof *d);
+	struct Disc* d = newDisc();
 	int64_t size;
 	uint8_t head[16];
 	FILE* f = openImage(d, path, &size);
@@ -1415,6 +1491,7 @@ void discClose(struct Disc* d) {
 	free(d->pbpSize);
 	for (int i = 0; i < d->fileCount; i++) {
 		free(d->fileData[i]);
+		if (d->audio[i]) discAudioClose(d->audio[i]);
 		if (d->ecm[i]) free(d->ecm[i]->records);
 		free(d->ecm[i]);
 		fclose(d->files[i]);
@@ -1552,6 +1629,7 @@ static void synthHeader(uint8_t* buf, int32_t lba, int format) {
 		buf[16 + 2] = buf[16 + 6] = 0x20;
 	} else {
 		buf[15] = 1;
+		mode1Parity(buf);
 	}
 }
 
@@ -1614,6 +1692,11 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 				buf[i] = s[i + 1];
 				buf[i + 1] = s[i];
 			}
+		} else if (t->format == FORMAT_MODE1) {
+			synthHeader(buf, lba, FORMAT_MODE1_RAW);
+			memcpy(buf + 16, s, 2048);
+			mode1Parity(buf);
+			asForm1(buf);
 		} else {
 			memcpy(buf, s, 2352);
 			asForm1(buf);
@@ -1622,9 +1705,14 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 		else if (t->subMode == SUB_RW) subpwInterleave(s + 2352, buf + 2352);
 		return;
 	}
+	if (t->audio) {
+		discAudioRead(t->audio, (uint64_t) (t->fileOffset + sector * 2352), buf, 2352);
+		return;
+	}
 	if (t->format == FORMAT_MODE1) {
 		synthHeader(buf, lba, FORMAT_MODE1_RAW);
 		if (!readFile(d, t->file, t->fileOffset + sector * 2048, buf + 16, 2048)) memset(buf + 16, 0, 2048);
+		mode1Parity(buf);
 		asForm1(buf);
 		return;
 	}
@@ -1706,4 +1794,16 @@ bool discHasSubq(struct Disc* d) {
 		if (d->tracks[i].subMode != SUB_NONE) return true;
 	}
 	return false;
+}
+
+bool discTrackLayout(struct Disc* d, int track, struct DiscTrackLayout* layout) {
+	if (track < d->first || track > d->last) {
+		return false;
+	}
+	const struct Track* t = &d->tracks[track];
+	*layout = (struct DiscTrackLayout) {
+		.format = t->format, .control = t->control, .lba = t->lba, .gap = t->pregap, .gapInImage = t->pregapDv,
+		.sectors = t->sectors, .postgap = t->postgap, .loop = t->loop, .noLoop = t->noLoop,
+	};
+	return true;
 }

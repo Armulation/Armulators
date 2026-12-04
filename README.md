@@ -13,14 +13,15 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
-- `disc/`: compact discs, for arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin,
-  .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and a PlayStation .pbp, .m3u lists of them, their tables of
-  contents and their subchannel, with the PlayStation's own handling (Mode 1 read as Mode 2 Form 1, a
-  LibCrypt .sbi, a .ppf) for arqPSX. `archive.h` opens a disc in a .zip or .7z one of four ways: read in
-  place (`inplace.c`, through points kept every 2 MiB), or unpacked into RAM, into RAM LZ4-compressed, or
-  to storage (`unpack.c`). `inplace.c` alone is `arqulators-zip`, for other files a game brings in its
-  zip (arqSNES's MSU-1 tracks). `discaudio.h` decodes a cue sheet's Ogg Vorbis, FLAC and MP3 tracks as they're read
-  (`arqulators-discaudio`, arqGEN's).
+- `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
+  WAV, Ogg Vorbis, FLAC or MP3 tracks, and REM LOOP points), .ccd/.img (and .sub), .iso, .mds, .ecm, .chd and
+  a PlayStation .pbp, .m3u lists of them, their tables of contents and their subchannel, each track's layout
+  for an emulator with its own model of the disc (arqGEN), with the PlayStation's own handling (Mode 1 read as
+  Mode 2 Form 1, a LibCrypt .sbi, a .ppf) for arqPSX. `archive.h` opens a disc in a .zip or .7z one of four
+  ways: read in place (`inplace.c`, through points kept every 2 MiB), or unpacked into RAM, into RAM
+  LZ4-compressed, or to storage (`unpack.c`). `inplace.c` alone is `arqulators-zip`, for other files a game
+  brings in its zip (arqSNES's MSU-1 tracks). `discaudio.h` decodes the compressed audio tracks as they're
+  read (`arqulators-discaudio`).
 - `libretro/`: libretro.h and what a libretro core needs beside its emulator: core options for new
   and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS), worker
   threads (`workers`), stick calibration (`stick`), which learns how far a stick reaches all the

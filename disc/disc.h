@@ -27,4 +27,21 @@ char discRegion(struct Disc* d);
 // Whether the image gives its own subchannel Q (a .sbi beside it, or recorded subchannel).
 bool discHasSubq(struct Disc* d);
 
+// A track as the image lays it out, for an emulator that builds its own model of the disc (arqGEN's,
+// ares's). Sectors are numbered with the first track's INDEX 01 at 0.
+enum { DISC_FORMAT_AUDIO, DISC_FORMAT_MODE1_2048, DISC_FORMAT_MODE1, DISC_FORMAT_MODE2 };
+struct DiscTrackLayout {
+	int format;            // DISC_FORMAT_*: audio, Mode 1 sectors of 2048 bytes in the image, or 2352
+	uint8_t control;       // subchannel Q's control bits (SUBQ_CTRLF_*)
+	int32_t lba;           // INDEX 01's sector
+	int32_t gap;           // silence before the track that the image doesn't hold (a PREGAP, the first track's 150)
+	int32_t gapInImage;    // INDEX 00 to INDEX 01, which the image holds
+	int32_t sectors;       // from INDEX 01 on
+	int32_t postgap;       // silence after it
+	int32_t loop;          // a cue sheet's REM LOOP, sectors into the track (-1: none)
+	bool noLoop;           // its REM NOLOOP
+};
+// false when the disc has no such track.
+bool discTrackLayout(struct Disc* d, int track, struct DiscTrackLayout* layout);
+
 #endif

@@ -72,7 +72,7 @@ add_library(arqulators-disc STATIC EXCLUDE_FROM_ALL disc/disc.c disc/archive.c d
 target_include_directories(arqulators-disc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/disc
 	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/libchdr/deps/miniz-3.1.1 ${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4
 	${CMAKE_CURRENT_SOURCE_DIR}/deps/7zip)
-target_link_libraries(arqulators-disc PUBLIC arqulators-zip chdr-static miniz arqulators-archive Threads::Threads m)
+target_link_libraries(arqulators-disc PUBLIC arqulators-zip arqulators-discaudio chdr-static miniz arqulators-archive Threads::Threads m)
 target_compile_options(arqulators-disc PRIVATE -O2)
 set_target_properties(arqulators-disc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
