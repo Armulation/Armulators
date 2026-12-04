@@ -1,0 +1,13 @@
+# Target labels
+ arqulators-spirv-host
+# Source files and their labels
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/CMakeFiles/arqulators-spirv-host
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/CMakeFiles/arqulators-spirv-host.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/CMakeFiles/arqulators-spirv-host-complete.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-build.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-configure.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-download.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-install.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-mkdir.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-patch.rule
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/arqulators-spirv-host-prefix/src/arqulators-spirv-host-stamp/arqulators-spirv-host-update.rule

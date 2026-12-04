@@ -1,0 +1,151 @@
+// small.comp as SPIR-V for Vulkan 1.1, made by arqulators-spirv as the build runs.
+#pragma once
+
+#include <stdint.h>
+
+static const uint32_t small_comp[410] = {
+	0x07230203, 0x00010300, 0x0008000b, 0x0000003e, 0x00000000, 0x00020011, 0x00000001, 0x00020011,
+	0x00001151, 0x00020011, 0x00001160, 0x0007000a, 0x5f565053, 0x5f52484b, 0x74696238, 0x6f74735f,
+	0x65676172, 0x00000000, 0x0006000b, 0x00000001, 0x4c534c47, 0x6474732e, 0x3035342e, 0x00000000,
+	0x0003000e, 0x00000000, 0x00000001, 0x0006000f, 0x00000005, 0x00000004, 0x6e69616d, 0x00000000,
+	0x0000000b, 0x00060010, 0x00000004, 0x00000011, 0x00000040, 0x00000001, 0x00000001, 0x00030003,
+	0x00000002, 0x000001c2, 0x00080004, 0x455f4c47, 0x735f5458, 0x65646168, 0x36315f72, 0x5f746962,
+	0x726f7473, 0x00656761, 0x00080004, 0x455f4c47, 0x735f5458, 0x65646168, 0x62385f72, 0x735f7469,
+	0x61726f74, 0x00006567, 0x00040005, 0x00000004, 0x6e69616d, 0x00000000, 0x00030005, 0x00000008,
+	0x00000069, 0x00080005, 0x0000000b, 0x475f6c67, 0x61626f6c, 0x766e496c, 0x7461636f, 0x496e6f69,
+	0x00000044, 0x00040005, 0x00000012, 0x65747942, 0x00000073, 0x00050006, 0x00000012, 0x00000000,
+	0x65747962, 0x00000073, 0x00030005, 0x00000014, 0x00000000, 0x00040005, 0x00000022, 0x766c6148,
+	0x00007365, 0x00050006, 0x00000022, 0x00000000, 0x766c6168, 0x00007365, 0x00030005, 0x00000024,
+	0x00000000, 0x00040047, 0x0000000b, 0x0000000b, 0x0000001c, 0x00040047, 0x00000011, 0x00000006,
+	0x00000001, 0x00030047, 0x00000012, 0x00000002, 0x00050048, 0x00000012, 0x00000000, 0x00000023,
+	0x00000000, 0x00040047, 0x00000014, 0x00000021, 0x00000000, 0x00040047, 0x00000014, 0x00000022,
+	0x00000000, 0x00040047, 0x00000021, 0x00000006, 0x00000002, 0x00030047, 0x00000022, 0x00000002,
+	0x00050048, 0x00000022, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000024, 0x00000021,
+	0x00000000, 0x00040047, 0x00000024, 0x00000022, 0x00000000, 0x00040047, 0x0000003d, 0x0000000b,
+	0x00000019, 0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00040015, 0x00000006,
+	0x00000020, 0x00000000, 0x00040020, 0x00000007, 0x00000007, 0x00000006, 0x00040017, 0x00000009,
+	0x00000006, 0x00000003, 0x00040020, 0x0000000a, 0x00000001, 0x00000009, 0x0004003b, 0x0000000a,
+	0x0000000b, 0x00000001, 0x0004002b, 0x00000006, 0x0000000c, 0x00000000, 0x00040020, 0x0000000d,
+	0x00000001, 0x00000006, 0x00040015, 0x00000010, 0x00000008, 0x00000000, 0x0003001d, 0x00000011,
+	0x00000010, 0x0003001e, 0x00000012, 0x00000011, 0x00040020, 0x00000013, 0x0000000c, 0x00000012,
+	0x0004003b, 0x00000013, 0x00000014, 0x0000000c, 0x00040015, 0x00000015, 0x00000020, 0x00000001,
+	0x0004002b, 0x00000015, 0x00000016, 0x00000000, 0x0004002b, 0x00000006, 0x00000019, 0x00000007,
+	0x0004002b, 0x00000006, 0x0000001b, 0x00000001, 0x00040020, 0x0000001e, 0x0000000c, 0x00000010,
+	0x00040015, 0x00000020, 0x00000010, 0x00000000, 0x0003001d, 0x00000021, 0x00000020, 0x0003001e,
+	0x00000022, 0x00000021, 0x00040020, 0x00000023, 0x0000000c, 0x00000022, 0x0004003b, 0x00000023,
+	0x00000024, 0x0000000c, 0x0004002b, 0x00000006, 0x00000025, 0x00000080, 0x0004002b, 0x00000006,
+	0x00000029, 0x00000101, 0x0004002b, 0x00000006, 0x0000002b, 0x00001234, 0x00040020, 0x0000002e,
+	0x0000000c, 0x00000020, 0x0004002b, 0x00000006, 0x00000030, 0x00000180, 0x0004002b, 0x00000006,
+	0x00000033, 0x00000500, 0x0004002b, 0x00000006, 0x0000003c, 0x00000040, 0x0006002c, 0x00000009,
+	0x0000003d, 0x0000003c, 0x0000001b, 0x0000001b, 0x00050036, 0x00000002, 0x00000004, 0x00000000,
+	0x00000003, 0x000200f8, 0x00000005, 0x0004003b, 0x00000007, 0x00000008, 0x00000007, 0x00050041,
+	0x0000000d, 0x0000000e, 0x0000000b, 0x0000000c, 0x0004003d, 0x00000006, 0x0000000f, 0x0000000e,
+	0x0003003e, 0x00000008, 0x0000000f, 0x0004003d, 0x00000006, 0x00000017, 0x00000008, 0x0004003d,
+	0x00000006, 0x00000018, 0x00000008, 0x00050084, 0x00000006, 0x0000001a, 0x00000018, 0x00000019,
+	0x00050080, 0x00000006, 0x0000001c, 0x0000001a, 0x0000001b, 0x00040071, 0x00000010, 0x0000001d,
+	0x0000001c, 0x00060041, 0x0000001e, 0x0000001f, 0x00000014, 0x00000016, 0x00000017, 0x0003003e,
+	0x0000001f, 0x0000001d, 0x0004003d, 0x00000006, 0x00000026, 0x00000008, 0x00050080, 0x00000006,
+	0x00000027, 0x00000025, 0x00000026, 0x0004003d, 0x00000006, 0x00000028, 0x00000008, 0x00050084,
+	0x00000006, 0x0000002a, 0x00000028, 0x00000029, 0x000500c6, 0x00000006, 0x0000002c, 0x0000002a,
+	0x0000002b, 0x00040071, 0x00000020, 0x0000002d, 0x0000002c, 0x00060041, 0x0000002e, 0x0000002f,
+	0x00000024, 0x00000016, 0x00000027, 0x0003003e, 0x0000002f, 0x0000002d, 0x0004003d, 0x00000006,
+	0x00000031, 0x00000008, 0x00050080, 0x00000006, 0x00000032, 0x00000030, 0x00000031, 0x0004003d,
+	0x00000006, 0x00000034, 0x00000008, 0x00050080, 0x00000006, 0x00000035, 0x00000033, 0x00000034,
+	0x00060041, 0x0000001e, 0x00000036, 0x00000014, 0x00000016, 0x00000035, 0x0004003d, 0x00000010,
+	0x00000037, 0x00000036, 0x00040071, 0x00000006, 0x00000038, 0x00000037, 0x00050080, 0x00000006,
+	0x00000039, 0x00000038, 0x0000001b, 0x00040071, 0x00000020, 0x0000003a, 0x00000039, 0x00060041,
+	0x0000002e, 0x0000003b, 0x00000024, 0x00000016, 0x00000032, 0x0003003e, 0x0000003b, 0x0000003a,
+	0x000100fd, 0x00010038,
+};
+
+#include <stddef.h>
+
+#ifndef ARQULATORS_GLSL_DEFINED
+#define ARQULATORS_GLSL_DEFINED
+// A shader's GLSL for GL (gfx's GL backend), made from its SPIR-V by SPIRV-Cross: GLSL ES, desktop GLSL,
+// and what of its layout GL binds by name (tools/spirv/glsl.cpp has how); no sources, and why in
+// layout, for a shader that can't be GLSL.
+struct ArqulatorsGlsl {
+	const char* es;
+	const char* desktop;
+	const char* layout;
+};
+#endif
+
+static const struct ArqulatorsGlsl small_comp_glsl = {
+	"#version 310 es\n"
+	"#if defined(GL_EXT_shader_explicit_arithmetic_types_int8)\n"
+	"#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require\n"
+	"#elif defined(GL_NV_gpu_shader5)\n"
+	"#extension GL_NV_gpu_shader5 : require\n"
+	"#else\n"
+	"#error No extension available for Int8.\n"
+	"#endif\n"
+	"#if defined(GL_EXT_shader_explicit_arithmetic_types_int16)\n"
+	"#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require\n"
+	"#elif defined(GL_AMD_gpu_shader_int16)\n"
+	"#extension GL_AMD_gpu_shader_int16 : require\n"
+	"#elif defined(GL_NV_gpu_shader5)\n"
+	"#extension GL_NV_gpu_shader5 : require\n"
+	"#else\n"
+	"#error No extension available for Int16.\n"
+	"#endif\n"
+	"layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n"
+	"\n"
+	"layout(binding = 0, std430) buffer Bytes\n"
+	"{\n"
+	"    uint8_t bytes[];\n"
+	"} _20;\n"
+	"\n"
+	"layout(binding = 0, std430) buffer Halves\n"
+	"{\n"
+	"    uint16_t halves[];\n"
+	"} _36;\n"
+	"\n"
+	"void main()\n"
+	"{\n"
+	"    uint i = gl_GlobalInvocationID.x;\n"
+	"    _20.bytes[i] = uint8_t((i * 7u) + 1u);\n"
+	"    _36.halves[128u + i] = uint16_t((i * 257u) ^ 4660u);\n"
+	"    _36.halves[384u + i] = uint16_t(uint(_20.bytes[1280u + i]) + 1u);\n"
+	"}\n"
+	"\n",
+	"#version 430\n"
+	"#if defined(GL_EXT_shader_explicit_arithmetic_types_int8)\n"
+	"#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require\n"
+	"#elif defined(GL_NV_gpu_shader5)\n"
+	"#extension GL_NV_gpu_shader5 : require\n"
+	"#else\n"
+	"#error No extension available for Int8.\n"
+	"#endif\n"
+	"#if defined(GL_EXT_shader_explicit_arithmetic_types_int16)\n"
+	"#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require\n"
+	"#elif defined(GL_AMD_gpu_shader_int16)\n"
+	"#extension GL_AMD_gpu_shader_int16 : require\n"
+	"#elif defined(GL_NV_gpu_shader5)\n"
+	"#extension GL_NV_gpu_shader5 : require\n"
+	"#else\n"
+	"#error No extension available for Int16.\n"
+	"#endif\n"
+	"layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;\n"
+	"\n"
+	"layout(binding = 0, std430) buffer Bytes\n"
+	"{\n"
+	"    uint8_t bytes[];\n"
+	"} _20;\n"
+	"\n"
+	"layout(binding = 0, std430) buffer Halves\n"
+	"{\n"
+	"    uint16_t halves[];\n"
+	"} _36;\n"
+	"\n"
+	"void main()\n"
+	"{\n"
+	"    uint i = gl_GlobalInvocationID.x;\n"
+	"    _20.bytes[i] = uint8_t((i * 7u) + 1u);\n"
+	"    _36.halves[128u + i] = uint16_t((i * 257u) ^ 4660u);\n"
+	"    _36.halves[384u + i] = uint16_t(uint(_20.bytes[1280u + i]) + 1u);\n"
+	"}\n"
+	"\n",
+	"s0;s0",
+};

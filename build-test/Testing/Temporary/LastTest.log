@@ -1,0 +1,155 @@
+Start testing: Dec 04 10:57 EST
+----------------------------------------------------------
+1/5 Testing: spirv
+1/5 Test: spirv
+Command: "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/spirv-test"
+Directory: /tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests
+"spirv" start time: Dec 04 10:57 EST
+Output:
+----------------------------------------------------------
+4 shaders' SPIR-V as asked for
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"spirv" end time: Dec 04 10:57 EST
+"spirv" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/5 Testing: spirv-error
+2/5 Test: spirv-error
+Command: "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/arqulators-spirv-host/arqulators-spirv" "-D" "UNUSED=1" "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/tests/spirv/broken.frag" "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/broken.frag.h" "broken_frag"
+Directory: /tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests
+"spirv-error" start time: Dec 04 10:57 EST
+Output:
+----------------------------------------------------------
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/tests/spirv/broken.frag:6: error: 'undeclared' : undeclared identifier 
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/tests/spirv/broken.frag:6: error: 'assign' :  cannot convert from ' temp float' to 'layout( location=0) out highp 4-component vector of float'
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/tests/spirv/broken.frag:6: error: '' : compilation terminated 
+ERROR: 3 compilation errors.  No code generated.
+<end of output>
+Test time =   0.09 sec
+----------------------------------------------------------
+Test Pass Reason:
+Required regular expression found. Regex=[broken\.frag:6: error: 'undeclared' : undeclared identifier]
+"spirv-error" end time: Dec 04 10:57 EST
+"spirv-error" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/5 Testing: spirv-missing-include
+3/5 Test: spirv-missing-include
+Command: "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/arqulators-spirv-host/arqulators-spirv" "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/tests/spirv/missing.frag" "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/missing.frag.h" "missing_frag"
+Directory: /tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests
+"spirv-missing-include" start time: Dec 04 10:57 EST
+Output:
+----------------------------------------------------------
+/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/tests/spirv/missing.frag:3: error: '#include' : Could not process include directive for header name: nowhere.glsl
+ERROR: 1 compilation errors.  No code generated.
+<end of output>
+Test time =   0.09 sec
+----------------------------------------------------------
+Test Pass Reason:
+Required regular expression found. Regex=[missing\.frag:3: error:.*nowhere\.glsl]
+"spirv-missing-include" end time: Dec 04 10:57 EST
+"spirv-missing-include" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/5 Testing: gfx
+4/5 Test: gfx
+Command: "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/gfx/gfx-test"
+Directory: /tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/gfx
+"gfx" start time: Dec 04 10:57 EST
+Output:
+----------------------------------------------------------
+[everything] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): dynamic rendering 1, push descriptors 1, dynamic state 1, dynamic blend 1, rasterization order 1, framebuffer fetch 1, 8- and 16-bit storage 1, 16-bit arithmetic 1, 64-bit atomics 1
+[everything] GPU time: 0.171 ms a frame over 12 frames
+[render passes, descriptor sets, a pipeline for each state] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): dynamic rendering 0, push descriptors 0, dynamic state 0, dynamic blend 0, rasterization order 1, framebuffer fetch 1, 8- and 16-bit storage 1, 16-bit arithmetic 1, 64-bit atomics 1
+[render passes, descriptor sets, a pipeline for each state] GPU time: 0.170 ms a frame over 12 frames
+[dynamic rendering, descriptor sets, dynamic state] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): dynamic rendering 1, push descriptors 0, dynamic state 1, dynamic blend 1, rasterization order 1, framebuffer fetch 1, 8- and 16-bit storage 1, 16-bit arithmetic 1, 64-bit atomics 1
+[dynamic rendering, descriptor sets, dynamic state] GPU time: 0.188 ms a frame over 12 frames
+[render passes, push descriptors, dynamic state] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): dynamic rendering 0, push descriptors 1, dynamic state 1, dynamic blend 1, rasterization order 1, framebuffer fetch 1, 8- and 16-bit storage 1, 16-bit arithmetic 1, 64-bit atomics 1
+[render passes, push descriptors, dynamic state] GPU time: 0.180 ms a frame over 12 frames
+[dynamic rendering, push descriptors, a pipeline for each state] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): dynamic rendering 1, push descriptors 1, dynamic state 0, dynamic blend 0, rasterization order 1, framebuffer fetch 1, 8- and 16-bit storage 1, 16-bit arithmetic 1, 64-bit atomics 1
+[dynamic rendering, push descriptors, a pipeline for each state] GPU time: 0.170 ms a frame over 12 frames
+[render passes, descriptor sets, dynamic state] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): dynamic rendering 0, push descriptors 0, dynamic state 1, dynamic blend 1, rasterization order 1, framebuffer fetch 1, 8- and 16-bit storage 1, 16-bit arithmetic 1, 64-bit atomics 1
+[render passes, descriptor sets, dynamic state] GPU time: 0.175 ms a frame over 12 frames
+[libretro] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): push descriptors 1, dynamic state 1, dynamic blend 1, dynamic rendering 0 (asked for in the negotiation)
+[libretro, the core's instance] llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan 1.4): push descriptors 1, dynamic state 1, dynamic blend 1, dynamic rendering 1 (asked for in the negotiation)
+gfx: every test passed
+<end of output>
+Test time =   1.80 sec
+----------------------------------------------------------
+Test Passed.
+"gfx" end time: Dec 04 10:57 EST
+"gfx" time elapsed: 00:00:01
+----------------------------------------------------------
+
+5/5 Testing: gfx-alloc-bench
+5/5 Test: gfx-alloc-bench
+Command: "/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/gfx/gfx-alloc-bench" "--quick"
+Directory: /tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/tests/gfx
+"gfx-alloc-bench" start time: Dec 04 10:57 EST
+Output:
+----------------------------------------------------------
+llvmpipe (LLVM 20.1.2, 256 bits), Vulkan 1.4, driver 104865800; at most 4294967295 allocations
+Microseconds for each object (the best of 1 runs); allocations made; memory taken / held, MB
+size    kind   way            make    destroy    replace   allocs     taken / held
+4K      image  own            3.48       4.63       3.29        8        0.0 / 0.0
+        image  slab           0.85       0.06       0.23        1        2.0 / 0.0
+        image  vma            3.99       0.17       0.58        1       32.0 / 0.0
+        image  vma-32M        1.04       0.15       0.50        1        4.0 / 0.0
+        image  vma-own        2.13       0.91       2.41        8        0.0 / 0.0
+4K      buffer own            1.68       0.80       1.93        8        0.0 / 0.0
+        buffer slab           1.45       0.79       1.98        8        0.0 / 0.0
+        buffer vma            0.85       0.17       0.48        1       32.0 / 0.0
+        buffer vma-32M        0.80       0.16       0.45        1        4.0 / 0.0
+        buffer vma-own        1.98       0.90       2.30        8        0.0 / 0.0
+16K     image  own            1.51       0.78       2.11        8        0.1 / 0.1
+        image  slab           0.62       0.06       0.21        1        2.0 / 0.1
+        image  vma            0.92       0.15       0.51        1       32.0 / 0.1
+        image  vma-32M        0.81       0.14       0.49        1        4.0 / 0.1
+        image  vma-own        1.83       0.87       2.26        8        0.1 / 0.1
+16K     buffer own            1.29       0.77       1.74        8        0.1 / 0.1
+        buffer slab           1.60       0.76       1.79        8        0.1 / 0.1
+        buffer vma            0.80       0.16       0.46        1       32.0 / 0.1
+        buffer vma-32M        0.75       0.16       0.45        1        4.0 / 0.1
+        buffer vma-own        1.63       0.87       2.14        8        0.1 / 0.1
+64K     image  own            2.11       0.85       2.58        8        0.5 / 0.5
+        image  slab           0.47       0.06       0.21        1        2.0 / 0.5
+        image  vma            0.84       0.16       0.51        1       32.0 / 0.5
+        image  vma-32M        0.81       0.15       0.49        1        4.0 / 0.5
+        image  vma-own        2.06       0.92       2.76        8        0.5 / 0.5
+64K     buffer own            1.57       0.86       4.26        8        0.5 / 0.5
+        buffer slab           1.43       0.88       2.22        8        0.5 / 0.5
+        buffer vma            0.84       0.17       0.46        1       32.0 / 0.5
+        buffer vma-32M        0.77       0.16       0.45        1        4.0 / 0.5
+        buffer vma-own        2.03       0.93       2.68        8        0.5 / 0.5
+256K    image  own            2.03       1.25       2.52        8        2.0 / 2.0
+        image  slab           0.44       0.05       0.21        1        2.0 / 2.0
+        image  vma            0.86       0.15       0.50        1       32.0 / 2.0
+        image  vma-32M        0.86       0.15       0.49        1        4.0 / 2.0
+        image  vma-own        2.04       0.97       2.46        8        2.0 / 2.0
+256K    buffer own            1.44       0.88       2.12        8        2.0 / 2.0
+        buffer slab           1.51       0.88       1.98        8        2.0 / 2.0
+        buffer vma            0.79       0.17       0.46        1       32.0 / 2.0
+        buffer vma-32M        0.74       0.16       0.45        1        4.0 / 2.0
+        buffer vma-own        1.84       0.96       2.34        8        2.0 / 2.0
+1M      image  own            1.90       0.77       3.06        8        8.0 / 8.0
+        image  slab           1.67       0.74       2.21        8        8.0 / 8.0
+        image  vma            0.87       0.15       0.51        1       32.0 / 8.0
+        image  vma-32M        1.11       0.36       0.52        2       12.0 / 8.0
+        image  vma-own        1.85       0.86       2.44        8        8.0 / 8.0
+1M      buffer own            1.33       0.82       1.99        8        8.0 / 8.0
+        buffer slab           1.30       0.78       1.90        8        8.0 / 8.0
+        buffer vma            0.88       0.17       0.47        1       32.0 / 8.0
+        buffer vma-32M        0.99       0.36       0.48        2       12.0 / 8.0
+        buffer vma-own        1.92       0.84       2.29        8        8.0 / 8.0
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"gfx-alloc-bench" end time: Dec 04 10:57 EST
+"gfx-alloc-bench" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 04 10:57 EST

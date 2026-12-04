@@ -5,17 +5,84 @@ project(arqulators C)
 add_library(arqulators-emit INTERFACE)
 target_include_directories(arqulators-emit INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/emit)
 
-# Pieces a libretro core shares: options, soft patches, worker threads and stick calibration.
+# Small header-only pieces any part of an emulator may use: the CRC-32 (common/crc32.h).
+add_library(arqulators-common INTERFACE)
+target_include_directories(arqulators-common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/common)
+
+# Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
+# files and reporting a game that didn't load (files), and the NTSC and PAL composite filter.
 find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
-add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c)
+add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
+	libretro/files.c libretro/composite.c)
 target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
-target_link_libraries(arqulators-libretro PUBLIC ZLIB::ZLIB Threads::Threads m)
+target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m)
 set_target_properties(arqulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
 # The version script that keeps a core's exports to retro_*.
 get_directory_property(ARQULATORS_PARENT PARENT_DIRECTORY)
 if(ARQULATORS_PARENT)
 	set(ARQULATORS_LINK_SCRIPT ${CMAKE_CURRENT_SOURCE_DIR}/libretro/link.T PARENT_SCOPE)
+endif()
+
+# RetroArch's archive reading (deps/libretro-common and the LZMA SDK's 7z decoder in deps/7zip), for
+# games in a .zip or .7z. The app uses it too.
+if(NOT TARGET arqulators-archive)
+	file(GLOB_RECURSE ARQULATORS_ARCHIVE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/deps/libretro-common/*.c
+		${CMAKE_CURRENT_SOURCE_DIR}/deps/7zip/*.c)
+	add_library(arqulators-archive STATIC EXCLUDE_FROM_ALL ${ARQULATORS_ARCHIVE_SOURCES})
+	target_include_directories(arqulators-archive PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/deps/libretro-common/include
+		PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps)
+	target_compile_definitions(arqulators-archive PRIVATE HAVE_ZLIB HAVE_7ZIP)
+	target_compile_options(arqulators-archive PRIVATE -w -O2)
+	set_target_properties(arqulators-archive PROPERTIES POSITION_INDEPENDENT_CODE ON)
+	target_link_libraries(arqulators-archive PUBLIC ZLIB::ZLIB)
+endif()
+
+# libchdr (deps/libchdr, with its zstd, LZMA and miniz), for CHD discs: chdr-static, and miniz. An
+# emulator sets libchdr's options (MINIZ_DEFLATE_APIS and so on) before it adds Arqulators.
+if(NOT TARGET chdr-static)
+	# (miniz's zip reading for archives, and its deflate for arqPSX's PNGs)
+	set(MINIZ_DEFLATE_APIS ON CACHE BOOL "" FORCE)
+	set(MINIZ_ARCHIVE_APIS ON CACHE BOOL "" FORCE)
+	add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
+endif()
+
+# Compact discs (disc/): the images arqPSX and arqSAT read, their tables of contents and subchannel
+# (disc.h), and discs in a .zip or .7z read in place or unpacked (archive.h).
+add_library(arqulators-disc STATIC EXCLUDE_FROM_ALL disc/disc.c disc/archive.c disc/inplace.c disc/unpack.c deps/lz4/lz4.c)
+target_include_directories(arqulators-disc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/disc
+	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/libchdr/deps/miniz-3.1.1 ${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4
+	${CMAKE_CURRENT_SOURCE_DIR}/deps/7zip)
+target_link_libraries(arqulators-disc PUBLIC chdr-static miniz arqulators-archive Threads::Threads m)
+target_compile_options(arqulators-disc PRIVATE -O2)
+set_target_properties(arqulators-disc PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# arqGB, the Game Boy and Game Boy Color: arqGBA's, and the Super Game Boy's in arqSNES.
+file(GLOB ARQULATORS_GB_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gb/*.c)
+add_library(arqulators-gb STATIC EXCLUDE_FROM_ALL ${ARQULATORS_GB_SOURCES})
+target_include_directories(arqulators-gb PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gb)
+target_link_libraries(arqulators-gb PRIVATE arqulators-common)
+target_compile_options(arqulators-gb PRIVATE -O3)
+set_target_properties(arqulators-gb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ARQULATORS_IPO OUTPUT ARQULATORS_IPO_WHY LANGUAGES C)
+if(ARQULATORS_IPO)
+	set_property(TARGET arqulators-gb PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)
+endif()
+
+# retrorun and lrshot (tools/), which run any libretro core headless for an emulator's checks and
+# comparisons, built beside its own programs (in its build folder) when it asks for them with
+# ARQULATORS_TOOLS.
+add_executable(retrorun EXCLUDE_FROM_ALL tools/retrorun.c)
+add_executable(lrshot EXCLUDE_FROM_ALL tools/lrshot.c)
+foreach(tool retrorun lrshot)
+	target_include_directories(${tool} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
+	target_link_libraries(${tool} PRIVATE ${CMAKE_DL_LIBS} m)
+	target_compile_options(${tool} PRIVATE -Wno-unused-parameter)
+	set_target_properties(${tool} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+endforeach()
+if(ARQULATORS_TOOLS OR NOT ARQULATORS_PARENT)
+	add_custom_target(arqulators-tools ALL DEPENDS retrorun lrshot)
 endif()
 
 # Vulkan for renderers: arqulators-vulkan carries Vulkan's and libretro's headers, and glslang compiles
