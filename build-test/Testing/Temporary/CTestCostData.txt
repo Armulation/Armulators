@@ -1,6 +1,0 @@
-spirv 1 0.00214056
-spirv-error 1 0.0925472
-spirv-missing-include 1 0.0898896
-gfx 1 1.80174
-gfx-alloc-bench 1 0.0547798
----

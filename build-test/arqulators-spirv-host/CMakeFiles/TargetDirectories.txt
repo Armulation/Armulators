@@ -1,4 +1,0 @@
-/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/arqulators-spirv-host/CMakeFiles/arqulators-glslang.dir
-/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/arqulators-spirv-host/CMakeFiles/arqulators-spirv.dir
-/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/arqulators-spirv-host/CMakeFiles/edit_cache.dir
-/tmp/claude-1000/-home-jake-retroforge/de512e10-1b44-4151-9249-cbf2b2edfb27/scratchpad/arq/Armulators/build-test/arqulators-spirv-host/CMakeFiles/rebuild_cache.dir
