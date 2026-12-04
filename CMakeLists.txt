@@ -5,8 +5,8 @@ project(arqulators C)
 add_library(arqulators-emit INTERFACE)
 target_include_directories(arqulators-emit INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/emit)
 
-# Small header-only pieces any part of an emulator may use: the CRC-32 (common/crc32.h) and SHA-256
-# (common/sha256.h).
+# Small header-only pieces any part of an emulator may use: the CRC-32 (common/crc32.h), SHA-256
+# (common/sha256.h) and MD5 (common/md5.h).
 add_library(arqulators-common INTERFACE)
 target_include_directories(arqulators-common INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/common)
 

@@ -10,7 +10,8 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   counted in instructions, that arqSAT's and arqGEN's SH-2 recompilers are written in, and
   `emit/x64a64.h` its operations as x86-64 code, so those recompilers run on x86-64 as they are.
 - `common/crc32.h`: the CRC-32 (zip's, PNG's and the game databases'), header-only; `common/sha256.h`:
-  SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only.
+  SHA-256, for knowing a dump by its hash (arqGEN, arqSNES), header-only; `common/md5.h`: MD5, for tables
+  keyed by it (arqATR, arqSAT), header-only.
 - `gb/`: arqGB, arqGBA's Game Boy and Game Boy Color core, which arqSNES's Super Game Boy runs too
   (`arqulators-gb`).
 - `disc/`: compact discs, for arqGEN, arqPSX and arqSAT (`arqulators-disc`). `disc.h` reads .cue/.bin (with
