@@ -50,6 +50,13 @@ struct Track {
 	struct DiscAudio* audio;  // a compressed audio file's decoder (discaudio.h), or NULL
 	int32_t loop;             // a cue sheet's REM LOOP, sectors into the track (-1: none)
 	bool noLoop;              // its REM NOLOOP
+	bool absent;              // a number the cue sheet skips (MD+ sheets number tracks by what the game asks for)
+	// A cue sheet's files run on one after another, so the sectors at the start of the next file, before
+	// the next track's first INDEX, are the end of this track.
+	int32_t runOn;
+	FILE* runOnFile;
+	struct DiscAudio* runOnAudio;
+	int64_t runOnBase;
 	int subMode;  // the subchannel the image records for it: SUB_NONE, SUB_RW (deinterleaved) or SUB_RW_RAW
 };
 
@@ -135,6 +142,7 @@ static void makeToc(struct Disc* d) {
 	t->last_track = d->last;
 	t->disc_type = DISC_TYPE_CDDA_OR_M1;
 	for (int i = d->first; i <= d->last; i++) {
+		if (d->tracks[i].absent) continue;
 		t->tracks[i].adr = 1;
 		t->tracks[i].control = d->tracks[i].control;
 		t->tracks[i].lba = d->tracks[i].lba;
@@ -732,8 +740,13 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 		return NULL;
 	}
 	int32_t lba = 0;
+	const struct Track* prev = NULL;
 	for (int i = d->first; i <= d->last; i++) {
 		struct Track* t = &d->tracks[i];
+		if (!t->sectorSize) {
+			t->absent = true;
+			continue;
+		}
 		t->file = info[i].file;
 		t->audio = info[i].audio;
 		if (info[i].index1 < 0) info[i].index1 = info[i].index0 < 0 ? 0 : info[i].index0;
@@ -742,17 +755,29 @@ static struct Disc* openCueFile(FILE* f, const char* path) {
 		t->postgap = info[i].postgap;
 		t->fileOffset = info[i].base + (int64_t) info[i].index1 * t->sectorSize;
 		int32_t end;
-		if (i < d->last && info[i + 1].file == info[i].file) {
-			end = info[i + 1].index0 >= 0 ? info[i + 1].index0 : info[i + 1].index1;
+		int next = i + 1;
+		while (next <= d->last && !d->tracks[next].sectorSize) next++;
+		if (next <= d->last && info[next].file == info[i].file) {
+			end = info[next].index0 >= 0 ? info[next].index0 : info[next].index1;
 		} else {
 			end = (int32_t) (info[i].size / t->sectorSize);
 		}
 		t->sectors = end - info[i].index1;
-		if (i > d->first) {
-			const struct Track* prev = &d->tracks[i - 1];
+		if (next <= d->last && info[next].file != info[i].file) {
+			int32_t first = info[next].index0 >= 0 ? info[next].index0 : info[next].index1 >= 0 ? info[next].index1 : 0;
+			if (first > 0) {
+				t->runOn = first;
+				t->runOnFile = info[next].file;
+				t->runOnAudio = info[next].audio;
+				t->runOnBase = info[next].base;
+				t->sectors += first;
+			}
+		}
+		if (prev) {
 			lba += prev->sectors + prev->postgap + t->pregap + t->pregapDv;
 		}
 		t->lba = lba;
+		prev = t;
 		t->index[1] = info[i].index1;
 		if (t->index[0] >= 0) t->index[0] = -1;
 	}
@@ -1705,6 +1730,15 @@ static void readData(struct Disc* d, const struct Track* t, int32_t lba, uint8_t
 		else if (t->subMode == SUB_RW) subpwInterleave(s + 2352, buf + 2352);
 		return;
 	}
+	if (t->runOn && sector >= t->sectors - t->runOn) {
+		struct Track part = *t;
+		part.file = t->runOnFile;
+		part.audio = t->runOnAudio;
+		part.fileOffset = t->runOnBase - (t->sectors - t->runOn) * (int64_t) t->sectorSize;
+		part.runOn = 0;
+		readData(d, &part, lba, buf);
+		return;
+	}
 	if (t->audio) {
 		discAudioRead(t->audio, (uint64_t) (t->fileOffset + sector * 2352), buf, 2352);
 		return;
@@ -1797,7 +1831,7 @@ bool discHasSubq(struct Disc* d) {
 }
 
 bool discTrackLayout(struct Disc* d, int track, struct DiscTrackLayout* layout) {
-	if (track < d->first || track > d->last) {
+	if (track < d->first || track > d->last || d->tracks[track].absent) {
 		return false;
 	}
 	const struct Track* t = &d->tracks[track];
