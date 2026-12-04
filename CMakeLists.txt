@@ -37,10 +37,11 @@ if(NOT TARGET ZLIB::ZLIB)
 endif()
 
 # Pieces a libretro core shares: options, soft patches, worker threads, stick calibration, reading
-# files and reporting a game that didn't load (files), and the NTSC and PAL composite filter.
+# files and reporting a game that didn't load (files), the NTSC and PAL composite filter, and copying
+# what the emulators' old arm names left to the new ones (migrate).
 find_package(Threads REQUIRED)
 add_library(arqulators-libretro STATIC libretro/options.c libretro/patch.c libretro/workers.c libretro/stick.c
-	libretro/files.c libretro/composite.c)
+	libretro/files.c libretro/composite.c libretro/migrate.c)
 target_include_directories(arqulators-libretro PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libretro)
 target_link_libraries(arqulators-libretro PUBLIC arqulators-common ZLIB::ZLIB Threads::Threads m)
 set_target_properties(arqulators-libretro PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)

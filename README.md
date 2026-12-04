@@ -28,7 +28,12 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   threads (`workers`), stick calibration (`stick`), which learns how far a stick reaches all the
   way round and evens it out to a circle, files read whole or from the system folder and a game that
   didn't load reported (`files`), and the NTSC and PAL composite and S-Video filter arqGEN and arqSNES
-  draw with (`composite`). `link.T` keeps a core's exports to `retro_*`. `arqulators-archive` is
+  draw with (`composite`), and what the emulators' old arm names left (`migrate`): the first time an
+  emulator runs by its new name, RetroArch's armGBA options, overrides and remaps, the saves and
+  states it sorted into armGBA folders, the core's own armGBA files in the system and save folders,
+  and the app's ~/.config/armgba and ~/.local/share/armgba are copied to the new names, the options'
+  armgba_ keys given arq_gba_ ones. The old files stay, and nothing already there is written over.
+  `link.T` keeps a core's exports to `retro_*`. `arqulators-archive` is
   RetroArch's archive reading (libretro-common and the 7z decoder), for games in a .zip or .7z.
 - `tools/`: `retrorun` and `lrshot`, which run any libretro core headless and save its pictures (lrshot
   also on OpenGL ES, for cores that draw on the GPU), for an emulator's checks and comparisons. An

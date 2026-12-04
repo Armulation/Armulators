@@ -11,6 +11,7 @@
 
 #include "draw.h"
 #include "app-hooks.h"
+#include "migrate.h"
 #include "patch.h"
 
 #include <dirent.h>
@@ -2350,6 +2351,8 @@ int main(int argc, char** argv) {
 	if (appHooks.settingsDefaults) {
 		appHooks.settingsDefaults();
 	}
+	// The folders the app had as armgba, before it was arq_gba.
+	arqMigrateApp(APP_ID);
 	dataDirectory(configDirectory, "XDG_CONFIG_HOME", ".config", "");
 	dataDirectory(ownSystemDirectory, "XDG_CONFIG_HOME", ".config", "/system");
 	dataDirectory(ownSaveDirectory, "XDG_DATA_HOME", ".local/share", "/saves");

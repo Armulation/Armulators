@@ -18,6 +18,13 @@ add_test(NAME spirv-missing-include COMMAND ${tool} ${CMAKE_CURRENT_SOURCE_DIR}/
 	${CMAKE_CURRENT_BINARY_DIR}/missing.frag.h missing_frag)
 set_tests_properties(spirv-missing-include PROPERTIES PASS_REGULAR_EXPRESSION "missing\\.frag:3: error:.*nowhere\\.glsl")
 
+# Copying what the old arm names left (libretro/migrate.c), in a home folder made for it.
+add_executable(migrate-test migrate.c)
+set_target_properties(migrate-test PROPERTIES C_STANDARD 11)
+target_compile_options(migrate-test PRIVATE -Wall -Wextra)
+target_link_libraries(migrate-test arqulators-libretro)
+add_test(NAME migrate COMMAND migrate-test)
+
 # The gfx tests run on the machine's Vulkan. They have their own folder because it enables C++. The tests
 # above build without C++, so arqulators-spirv is built on its own for them, while this folder builds it
 # as part of the main build.

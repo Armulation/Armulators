@@ -4,6 +4,8 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "options.h"
 
+#include "migrate.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -29,6 +31,15 @@ static void setVariables(retro_environment_t environment, const struct retro_cor
 }
 
 bool optionsGive(retro_environment_t environment, struct retro_core_options_v2* options) {
+	// What the frontend kept under the emulator's old name, before it reads the options: the id is
+	// the first key's start (arq_gba of arq_gba_skip_bios).
+	const char* const key = options->definitions[0].key;
+	const char* const end = key && !strncmp(key, "arq_", 4) ? strchr(key + 4, '_') : NULL;
+	if (end && end - key < 32) {
+		char id[32];
+		snprintf(id, sizeof(id), "%.*s", (int) (end - key), key);
+		arqMigrateCore(environment, id);
+	}
 	unsigned version = 0;
 	if (environment(RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION, &version) && version >= 2) {
 		environment(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, options);
