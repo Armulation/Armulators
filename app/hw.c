@@ -6,9 +6,18 @@
 // A core that draws with the GPU (RETRO_ENVIRONMENT_SET_HW_RENDER) gets a GL context of its own beside
 // the renderer's, current while the core runs, and a framebuffer it draws each frame into. The frame
 // is read back as a picture, which then shows, records and goes under the menus as any core's does.
+//
+// With the Vulkan driver, a core gets Vulkan instead (RETRO_HW_CONTEXT_VULKAN). It uses the app's own
+// device and queue (draw-gfx.c's, through gfx), and the image it sets each frame is drawn as the picture
+// right where it is on the GPU. It's only read back for things that need it in memory (screenshots,
+// thumbnails, recording). The device is made before any core is, so a core's negotiation interface
+// (which makes a device with what the core asks for) isn't used, and the core gets the device as it is.
 
 #include "frontend.h"
 
+#include "draw.h"
+
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pixels.h"
@@ -37,6 +46,7 @@ enum {
 	GL_FRAMEBUFFER_BINDING = 0x8CA6, GL_TEXTURE_BINDING_2D = 0x8069,
 	GL_RENDERBUFFER_BINDING = 0x8CA7, GL_MAX_TEXTURE_SIZE = 0x0D33,
 	GL_READ_FRAMEBUFFER = 0x8CA8, GL_DRAW_FRAMEBUFFER = 0x8CA9, GL_COLOR_BUFFER_BIT = 0x4000,
+	GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117,
 };
 
 static struct {
@@ -58,6 +68,9 @@ static struct {
 	void (*PixelStorei)(GLenum, GLint);
 	void (*ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
 	void (*GetIntegerv)(GLenum, GLint*);
+	// Not in loadGl's names, because these are only needed to draw a core's frames from its texture.
+	void* (*FenceSync)(GLenum, unsigned);
+	void (*Flush)(void);
 } gl;
 
 static void (*blitFramebuffer)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, unsigned, GLenum);
@@ -68,6 +81,11 @@ static GLuint presentationFramebuffer;
 // What the core asked for, its context, how deeply it's current, and its framebuffer.
 static struct retro_hw_render_callback hw;
 static bool asked;
+// Whether the core asked for Vulkan, and whether it has been told it has it (context_reset).
+static bool vulkan, vulkanStarted;
+// Whether the core's GL context shares gfx's, so its frames are drawn from its texture, and that
+// texture's size.
+static bool direct;
 static SDL_GLContext context;
 static int depth;
 static GLuint framebuffer, color, depthBuffer;
@@ -88,22 +106,47 @@ static bool loadGl(void) {
 	}
 	blitFramebuffer = (void*) SDL_GL_GetProcAddress("glBlitFramebuffer");
 	finish = (void*) SDL_GL_GetProcAddress("glFinish");
+	gl.FenceSync = (void*) SDL_GL_GetProcAddress("glFenceSync");
+	gl.Flush = (void*) SDL_GL_GetProcAddress("glFlush");
 	return found;
 }
 
-// GLES on Android and where the renderer is SDL's GLES one, desktop GL where it's SDL's GL one; none
-// with the software renderer.
+// A core gets GLES on Android and when the renderer is SDL's GLES one or gfx's context is GLES. It gets
+// desktop GL when the renderer is SDL's GL one or gfx's context is desktop GL. It gets no GL with the
+// software renderer or with Vulkan.
+static bool gfxGl(void) {
+#ifdef APP_GFX
+	return drawGfx() && !drawVulkan();
+#else
+	return false;
+#endif
+}
+
 static bool gles(void) {
+#ifdef APP_GFX
+	if (gfxGl()) {
+		return drawGfxGles();
+	}
+#endif
 	SDL_RendererInfo info;
 	return SDL_GetRendererInfo(app.renderer, &info) == 0 && !strncmp(info.name, "opengles", 8);
 }
 
 static bool glRenderer(void) {
+	if (gfxGl()) {
+		return true;
+	}
 	SDL_RendererInfo info;
 	return app.renderer && SDL_GetRendererInfo(app.renderer, &info) == 0 && !strncmp(info.name, "opengl", 6);
 }
 
 bool hwPreferred(unsigned* type) {
+#ifdef APP_GFX
+	if (drawVulkan()) {
+		*type = RETRO_HW_CONTEXT_VULKAN;
+		return true;
+	}
+#endif
 	if (!glRenderer()) {
 		return false;
 	}
@@ -120,6 +163,15 @@ static retro_proc_address_t procAddress(const char* name) {
 }
 
 bool hwAsk(struct retro_hw_render_callback* callback) {
+#ifdef APP_GFX
+	// With the Vulkan driver, the core runs on the app's device (gfx's). Otherwise it runs on a device of
+	// vulkan.c's and its frames are read back.
+	if (callback->context_type == RETRO_HW_CONTEXT_VULKAN && drawVulkan()) {
+		hw = *callback;
+		asked = vulkan = true;
+		return true;
+	}
+#endif
 	if (callback->context_type == RETRO_HW_CONTEXT_VULKAN) return hwVulkanAsk(callback);
 	bool const es = callback->context_type == RETRO_HW_CONTEXT_OPENGLES2 || callback->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
 	                callback->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION;
@@ -131,7 +183,33 @@ bool hwAsk(struct retro_hw_render_callback* callback) {
 	callback->get_proc_address = procAddress;
 	hw = *callback;
 	asked = true;
+	vulkan = false;
 	return true;
+}
+
+// Handles a Vulkan core's environment calls. On the app's device, the core gets its interface but no
+// negotiation of any version, because the device is made before any core is. Otherwise vulkan.c
+// handles them.
+bool hwEnvironment(unsigned command, void* data) {
+#ifdef APP_GFX
+	if (asked && vulkan) {
+		switch (command) {
+		case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+			*(const void**) data = drawGfxCoreInterface();
+			return *(const void**) data != NULL;
+		case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
+			((struct retro_hw_render_context_negotiation_interface*) data)->interface_version = 0;
+			return true;
+		default:
+			return false;
+		}
+	}
+#endif
+	return hwVulkanEnvironment(command, data);
+}
+
+bool hwVulkan(void) {
+	return vulkanStarted;
 }
 
 void hwBegin(void) {
@@ -140,10 +218,21 @@ void hwBegin(void) {
 	}
 }
 
-// The renderer makes its own context current again as it next draws.
+// Lets go of the core's context. SDL's renderer makes its own context current again when it next draws,
+// but gfx's GL context is made current right away so the picture can be uploaded.
+static void release(void) {
+#ifdef APP_GFX
+	if (gfxGl()) {
+		drawGfxCurrent();
+		return;
+	}
+#endif
+	SDL_GL_MakeCurrent(app.window, NULL);
+}
+
 void hwEnd(void) {
 	if (context && --depth == 0) {
-		SDL_GL_MakeCurrent(app.window, NULL);
+		release();
 	}
 }
 
@@ -213,6 +302,20 @@ bool hwResize(const struct retro_game_geometry* geometry) {
 }
 
 void hwStop(void) {
+#ifdef APP_GFX
+	// Before the core frees its images, the GPU has to be done with them and gfx has to let go of them.
+	if (direct) {
+		drawGfxCoreDone();
+		direct = false;
+	}
+	if (vulkanStarted) {
+		drawGfxCoreDone();
+		if (hw.context_destroy) {
+			hw.context_destroy();
+		}
+	}
+	vulkan = vulkanStarted = false;
+#endif
 	hwVulkanStop();
 	if (context) {
 		hwBegin();
@@ -221,7 +324,7 @@ void hwStop(void) {
 		}
 		dropFramebuffer();
 		if (presentationFramebuffer) gl.DeleteFramebuffers(1, &presentationFramebuffer);
-		SDL_GL_MakeCurrent(app.window, NULL);
+		release();
 		SDL_GL_DeleteContext(context);
 	}
 	context = NULL;
@@ -242,6 +345,15 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 	if (!asked) {
 		return true;
 	}
+#ifdef APP_GFX
+	if (vulkan) {
+		vulkanStarted = true;
+		if (hw.context_reset) {
+			hw.context_reset();
+		}
+		return true;
+	}
+#endif
 	bool const es = hw.context_type != RETRO_HW_CONTEXT_OPENGL && hw.context_type != RETRO_HW_CONTEXT_OPENGL_CORE;
 	unsigned major = hw.version_major, minor = hw.version_minor;
 	if (hw.context_type == RETRO_HW_CONTEXT_OPENGLES2 || hw.context_type == RETRO_HW_CONTEXT_OPENGLES3) {
@@ -258,11 +370,26 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, (int) major);
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, (int) minor);
 	}
+	// Under gfx's OpenGL driver, the core's context shares gfx's context's objects when it can (the same
+	// kind of GL, so GLES with GLES), and its frames are drawn from its texture without a copy. Under SDL's
+	// renderer it shares the renderer's context, for hwPresent. Otherwise it stands alone and its frames
+	// are read back.
 	int wasSharing = 0;
 	SDL_GL_GetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, &wasSharing);
-	presentationContext = SDL_GL_GetCurrentContext();
-	SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, presentationContext != NULL);
-	context = SDL_GL_CreateContext(app.window);
+	direct = false;
+#ifdef APP_GFX
+	if (gfxGl()) {
+		drawGfxCurrent();
+		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+		context = SDL_GL_CreateContext(app.window);
+		direct = context != NULL;
+	}
+#endif
+	presentationContext = gfxGl() ? NULL : SDL_GL_GetCurrentContext();
+	if (!context) {
+		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, presentationContext != NULL);
+		context = SDL_GL_CreateContext(app.window);
+	}
 	if (!context && presentationContext) {
 		SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
 		presentationContext = NULL;
@@ -289,6 +416,9 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 	}
 	blitFramebuffer = (void*) SDL_GL_GetProcAddress("glBlitFramebuffer");
 	finish = (void*) SDL_GL_GetProcAddress("glFinish");
+	if (direct) {
+		fprintf(stderr, APP_ID ": OpenGL: the core's frames are drawn from its texture, not copied\n");
+	}
 	if (hw.context_reset) {
 		hw.context_reset();
 	}
@@ -297,10 +427,12 @@ bool hwStart(const struct retro_game_geometry* geometry) {
 }
 
 bool hwRunning(void) {
-	return context != NULL || hwVulkanRunning();
+	return context != NULL || vulkanStarted || hwVulkanRunning();
 }
 
 bool hwCanPresent(void) {
+	// Never under gfx's drivers. Its OpenGL draws a GL core's frames itself, and its Vulkan runs no GL core.
+	if (gfxGl()) return false;
 	if (hwVulkanRunning()) return hwVulkanCanPresent();
 	return context && presentationContext && blitFramebuffer && finish;
 }
@@ -335,6 +467,27 @@ bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height) {
 	}
 	gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
 	return ready;
+}
+
+// When the core shares gfx's GL context, hands over the frame the core drew as it is, with a fence after
+// it, to be drawn from its texture. Its rows stay as GL drew them, bottom first unless the core said
+// otherwise. The core's context is made current again afterwards. Returns false when the frame has to
+// go through the CPU instead.
+bool hwGlFrame(unsigned width, unsigned height) {
+#ifdef APP_GFX
+	if (!direct || !context || !gl.FenceSync || !gl.Flush) {
+		return false;
+	}
+	void* const fence = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	gl.Flush();
+	release();
+	bool const shown = drawGfxGlFrame(color, (int) framebufferWidth, (int) framebufferHeight, (int) width, (int) height, hw.bottom_left_origin, fence);
+	SDL_GL_MakeCurrent(app.window, context);
+	return shown;
+#else
+	(void) width, (void) height;
+	return false;
+#endif
 }
 
 // The frame the core drew, as XRGB8888 rows from the top (pitch width * 4), with the core's context
@@ -411,7 +564,7 @@ void hwSharedStop(void) {
 
 bool hwSharedStart(void) {
 	if (external.ready) return true;
-	if (getenv("ARQULATORS_VULKAN_READBACK")) return false;
+	if (getenv("ARQULATORS_VULKAN_READBACK") || gfxGl()) return false;
 	if (!glRenderer()) return false;
 	// SDL may have released its context after the previous core stopped.
 	SDL_RenderFlush(app.renderer);

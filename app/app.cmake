@@ -130,7 +130,7 @@ function(arqulators_app TARGET)
 	# Load the platform's Vulkan driver at runtime, using the core's vendored API headers.
 	if(ARG_VULKAN_INCLUDE_DIR)
 		target_compile_definitions(${TARGET} PRIVATE ARQULATORS_APP_VULKAN)
-		target_include_directories(${TARGET} PRIVATE ${ARG_VULKAN_INCLUDE_DIR})
+		target_include_directories(${TARGET} PRIVATE ${ARG_VULKAN_INCLUDE_DIR} ${app}/../libretro/vulkan)
 	endif()
 	# The callback test keeps only its frame path; the rest of the app is discarded.
 	if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT TARGET app-pixel-format-test)
@@ -144,5 +144,23 @@ function(arqulators_app TARGET)
 		target_include_directories(app-hw-resize-test PRIVATE $<TARGET_PROPERTY:${TARGET},INCLUDE_DIRECTORIES>
 			${deps}/rcheevos/include ${deps}/rcheevos/src ${deps}/libretro-common/include)
 		target_link_libraries(app-hw-resize-test PRIVATE ${SDL2_LIBRARY} m)
+	endif()
+
+	# The Vulkan presenter (vk/, draw.h on gfx) is built when the emulator's build has C++, because gfx
+	# manages memory with VMA, which is C++. Without it the app draws with SDL's renderer alone.
+	# ARQULATORS_APP_GFX tells the emulator's build about it, for shaders of its own (arqulators_spirv on
+	# the target) and code under APP_GFX.
+	set(ARQULATORS_APP_GFX OFF PARENT_SCOPE)
+	if(CMAKE_CXX_COMPILER_LOADED)
+		set(ARQULATORS_APP_GFX ON PARENT_SCOPE)
+		arqulators_gfx()
+		target_sources(${TARGET} PRIVATE ${app}/gfx/draw-gfx.c)
+		target_compile_definitions(${TARGET} PRIVATE APP_GFX)
+		target_link_libraries(${TARGET} arqulators-gfx)
+		arqulators_spirv(${TARGET} ${app}/gfx/draw.vert ${app}/gfx/draw.frag ${app}/gfx/picture.vert ${app}/gfx/picture.frag
+			${app}/gfx/effect.vert ${app}/gfx/sgsr.frag)
+		# The SGSR filter is also built in fp16, for Vulkan when the GPU has 16-bit arithmetic.
+		arqulators_spirv(${TARGET} ${app}/gfx/sgsr.frag DEFINES HALF PREFIX half_ VULKAN 1.1)
+		set_target_properties(${TARGET} PROPERTIES LINKER_LANGUAGE CXX)
 	endif()
 endfunction()

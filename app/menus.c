@@ -1134,6 +1134,7 @@ enum {
 	SET_STRETCH,
 	SET_FILTER,
 	SET_VSYNC,
+	SET_VIDEO_DRIVER,
 	SET_FPS,
 	SET_VOLUME,
 	SET_LATENCY,
@@ -1179,6 +1180,18 @@ static void changeSetting(int which, int delta) {
 	case SET_VSYNC:
 		settings.vsync = !settings.vsync;
 		recreateRenderer();
+		break;
+	case SET_VIDEO_DRIVER:
+		// The menu lists them as Vulkan, OpenGL, then SDL's renderer.
+		{
+			static const int order[VIDEO_DRIVERS] = { VIDEO_VULKAN, VIDEO_GL, VIDEO_SDL };
+			int at = 0;
+			for (int i = 0; i < VIDEO_DRIVERS; ++i) {
+				at = order[i] == settings.videoDriver ? i : at;
+			}
+			settings.videoDriver = order[wrap(at, d, VIDEO_DRIVERS)];
+		}
+		osd("Video Driver: as " APP_NAME " starts again");
 		break;
 	case SET_FPS:
 		settings.showFps = !settings.showFps;
@@ -1276,14 +1289,20 @@ static void videoMenu(void) {
 	helpFor("Fills the display. On a handheld it's on from the start.");
 	addValue("VSync", onOff(settings.vsync), changeSetting, SET_VSYNC);
 	helpFor("Shows each frame as the display refreshes, so the picture doesn't tear.");
+#ifdef APP_GFX
+	static const char* const drivers[VIDEO_DRIVERS] = { [VIDEO_VULKAN] = "Vulkan", [VIDEO_GL] = "OpenGL", [VIDEO_SDL] = "SDL Renderer" };
+	addValue("Video Driver", drivers[settings.videoDriver], changeSetting, SET_VIDEO_DRIVER);
+	helpFor("What draws the picture and the menus: Vulkan, OpenGL, or SDL's renderer, the simplest. As the app starts again.");
+#endif
 	addHeader("Picture");
 	addValue("Integer Scaling", onOff(settings.integerScale), changeSetting, SET_INTEGER);
 	helpFor("Scales by whole numbers only, so every pixel is the same size; leaves a border.");
 	addValue("Aspect Ratio", settings.stretch ? "Fill the Window" : "The Console's", changeSetting, SET_STRETCH);
 	helpFor("The Console's keeps the screen's shape; Fill the Window stretches it.");
-	static const char* const filters[FILTERS] = { "Sharp", "Smooth", "Sharp Smooth" };
+	static const char* const filters[FILTERS] = { "Sharp", "Smooth", "Sharp Smooth", "SGSR" };
 	addValue("Filter", filters[settings.filter], changeSetting, SET_FILTER);
-	helpFor("Sharp keeps pixels square; Smooth blends them; Sharp Smooth keeps them square and blends only their edges.");
+	helpFor("Sharp keeps pixels square; Smooth blends them; Sharp Smooth keeps them square and blends only their edges; "
+	        "SGSR blends them and sharpens edges, for 3D games drawn smaller than the screen.");
 	addHeader("On-Screen Display");
 	addValue("Show Frame Rate", onOff(settings.showFps), changeSetting, SET_FPS);
 	helpFor("Frames a second, at the top right.");

@@ -1,0 +1,16 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_atomic_int64 : require
+// 64-bit atomics in a storage buffer. Each invocation offers a value to word i % 4 with atomicMax: the high
+// halves tie in sixteens, so the low halves decide, and many of those are past 2^31. Every invocation also
+// adds 0x80000001 to word 4, which carries into its high half.
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) buffer Words {
+	uint64_t words[];
+};
+
+void main() {
+	uint i = gl_GlobalInvocationID.x;
+	atomicMax(words[i % 4u], uint64_t(i / 64u) << 32 | uint64_t(i * 2654435761u));
+	atomicAdd(words[4], uint64_t(0x80000001u));
+}

@@ -27,6 +27,8 @@ bool hwResize(const struct retro_game_geometry* geometry) {
 	return resizeAllowed;
 }
 bool recording(void) { return isRecording; }
+// (draw.c isn't built here: the frames go through SDL's renderer, not the gfx drivers)
+bool drawGfx(void) { return false; }
 void recordVideo(const void* data, unsigned width, unsigned height, size_t pitch) { recordedFrames++; }
 
 #define CHECK(test, message) do { if (!(test)) { fprintf(stderr, "FAIL: %s (%s)\n", message, SDL_GetError()); exit(1); } } while (0)

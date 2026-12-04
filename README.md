@@ -10,7 +10,7 @@ Code shared by arqGBA, arqN64 and arqPSX.
   way round and evens it out to a circle. `link.T` keeps a core's exports to `retro_*`.
 - `vkgl/`: the GL that a core's GL renderer uses, done with Vulkan, its shaders compiled by glslang
   (`glslang.cmake`). The core builds it from a copy, with the Vulkan headers and glslang's sources;
-  `libretro/libretro_vulkan.h` is libretro's Vulkan interface for it.
+  `libretro/vulkan/libretro_vulkan.h` is libretro's Vulkan interface for it.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
   rewind, netplay, cheats, achievements, on-screen controls, controller bindings to buttons or stick
   directions (each with an alternate), and core options and controls kept for one game. An emulator
@@ -18,8 +18,25 @@ Code shared by arqGBA, arqN64 and arqPSX.
   `APP_PAD_ALT`, if they differ) and adds what only it needs through hooks (`app-hooks.h`).
 - `package/`: the build recipes for the AppImages (x86-64 and 64-bit ARM) and the Android APK. They
   read the emulator's `app.cmake`, so every emulator's builds are made the same way.
+- `gfx/`: gfx, what the renderers and the app draw with (`gfx.h`): one C interface over the GPU's API,
+  as Ryubing's renderers sit on its GAL. Vulkan's backend is `gfx/vk`: devices of its own or a libretro
+  frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for
+  each state, fewer where the GPU has extended dynamic state. GL's is `gfx/gl` (`gfx-gl.h`): GLES 3.0 or
+  GL 3.3 core and up, on a context its caller made, running the same shaders as GLSL. Made by
+  `arqulators_gfx()` (`cmake/gfx.cmake`); `tests/gfx` draws with it on the machine's Vulkan and GL, and
+  `gfx-alloc-bench` there times VMA against allocations of gfx's own on the device it runs on.
+- `cmake/vulkan.cmake`: what a Vulkan renderer builds with. `arqulators-vulkan` has Vulkan's headers
+  (`deps/vulkan`) and libretro's Vulkan interface (`libretro/vulkan/libretro_vulkan.h`).
+  `arqulators_spirv()` (`cmake/spirv.cmake`) compiles shaders to SPIR-V as the core builds, by
+  `tools/spirv`, into headers the renderer includes, with each shader's GLSL for gfx's GL backend beside
+  it (by SPIRV-Cross). `arqulators_glslang()` (`cmake/glslang.cmake`)
+  makes `arqulators-glslang`, glslang for a core that compiles shaders as it runs.
 - `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its
-  README).
+  README), glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's
+  Vulkan Memory Allocator 3.5.0 (`deps/vma`) and SPIRV-Cross's GLSL backend (`deps/SPIRV-Cross`, a build
+  tool's only).
+- `tests/`: Arqulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`
+  in `build`).
 
 An emulator takes it as a submodule and adds it with `add_subdirectory`:
 
@@ -55,7 +72,27 @@ writes run/presentation times and image dimensions. `--benchmark-paced` keeps no
 Its AppImages are built from the emulator's folder with `arqulators/package/appimage/build.sh`, then
 `package.sh` beside it, and its APK with `arqulators/package/android/build.sh`.
 
+A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Arqulators (so not zlib):
+
+```cmake
+include(arqulators/cmake/vulkan.cmake)
+target_link_libraries(renderer PRIVATE arqulators-vulkan)
+arqulators_spirv(renderer shaders/blit.vert shaders/blit.frag)    # #include "blit.frag.h"
+# and for shaders compiled as the core runs:
+enable_language(CXX)
+arqulators_glslang()
+target_link_libraries(renderer PRIVATE arqulators-glslang)
+```
+
+`arqulators-spirv` is built for the machine building: in the same build when it's for that machine and
+has C++, otherwise as a build of its own with the machine's compilers (`tools/spirv`), or not at all
+when `ARQULATORS_SPIRV_TOOL` names one.
+
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
-(`LICENSE`), except `libretro/libretro.h` and `libretro/libretro_vulkan.h` (MIT, their own headers),
-`app/stb_truetype.h` (public domain or MIT), the fonts in `app/fonts/` (SIL Open Font License 1.1,
-`LICENSES/OFL-1.1.txt`) and `deps/` (MIT and public domain, as each file states).
+(`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own
+headers), `app/stb_truetype.h` (public domain or MIT), `app/gfx/sgsr.frag` (BSD-3-Clause, from Qualcomm's
+Snapdragon Game Super Resolution: `LICENSES/BSD-3-Clause-SGSR.txt`), the fonts in `app/fonts/` (SIL Open Font
+License 1.1, `LICENSES/OFL-1.1.txt`) and `deps/`: glslang under the licenses in `deps/glslang`, the
+Vulkan headers in `deps/vulkan` and SPIRV-Cross in `deps/SPIRV-Cross` Apache-2.0 OR MIT (SPIRV-Cross's
+Khronos headers under their own, in `deps/SPIRV-Cross/LICENSES`), and the rest MIT and public domain,
+as each file states.

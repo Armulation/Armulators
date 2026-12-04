@@ -26,6 +26,9 @@ struct AppHooks {
 	void (*pictureUpload)(void);
 	// The game's picture drawn into to, each frame shown.
 	void (*pictureDraw)(SDL_Rect to);
+	// With the Vulkan or OpenGL driver, draws the picture into to with the emulator's effects, on gfx
+	// (draw.h's drawGfxEffects and the calls after it). Returns false to have it drawn plainly.
+	bool (*pictureDrawGfx)(SDL_Rect to);
 	// The renderer is about to be made again: textures made with it go first.
 	void (*rendererGoing)(void);
 	// How many times larger the core makes its picture (its own effects); the window is sized for

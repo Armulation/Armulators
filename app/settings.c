@@ -76,6 +76,7 @@ void settingsDefaults(void) {
 	settings.fullscreen = !getenv("XDG_CURRENT_DESKTOP");
 	settings.vsync = true;
 	settings.filter = FILTER_SHARP;
+	settings.videoDriver = VIDEO_VULKAN;
 	settings.showMessages = true;
 	settings.touchControls = true;
 	settings.quitTwice = true;
@@ -211,6 +212,8 @@ static void takeSetting(const char* key, const char* value) {
 		settings.stretch = yes;
 	} else if (!strcmp(key, "vsync")) {
 		settings.vsync = yes;
+	} else if (!strcmp(key, "video_driver")) {
+		settings.videoDriver = n >= 0 && n < VIDEO_DRIVERS ? n : VIDEO_VULKAN;
 	} else if (!strcmp(key, "filter")) {
 		settings.filter = n >= 0 && n < FILTERS ? n : FILTER_SHARP;
 	} else if (!strcmp(key, "show_fps")) {
@@ -355,6 +358,7 @@ void settingsWrite(void) {
 	fprintf(f, "# " APP_ID "'s own settings; the menu changes them. Keys and buttons are SDL's numbers.\n");
 	fprintf(f, "scale = %d\nfullscreen = %s\ninteger_scale = %s\nstretch = %s\nvsync = %s\nfilter = %d\nshow_fps = %s\n", settings.scale,
 	        no[settings.fullscreen], no[settings.integerScale], no[settings.stretch], no[settings.vsync], settings.filter, no[settings.showFps]);
+	fprintf(f, "video_driver = %d\n", settings.videoDriver);
 	if (appHooks.settingsWrite) {
 		appHooks.settingsWrite(f);
 	}

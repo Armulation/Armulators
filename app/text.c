@@ -9,6 +9,8 @@
 // drawn; they are kept until the window's size or renderer changes.
 
 #include "frontend.h"
+
+#include "draw.h"
 #include "text.h"
 
 #include <stdio.h>
@@ -41,7 +43,7 @@ struct Face {
 struct Atlas {
 	enum FaceId face;
 	int size;
-	SDL_Texture* texture;
+	DrawImage* texture;
 	stbtt_packedchar ascii[95];
 	stbtt_packedchar extra[EXTRA];
 	int ascent;
@@ -69,7 +71,7 @@ bool textInit(void) {
 void textReset(void) {
 	for (int i = 0; i < CACHED; ++i) {
 		if (atlases[i].texture) {
-			SDL_DestroyTexture(atlases[i].texture);
+			drawImageFree(atlases[i].texture);
 		}
 		memset(&atlases[i], 0, sizeof(atlases[i]));
 	}
@@ -89,7 +91,7 @@ static struct Atlas* atlasFor(enum FaceId face, int size) {
 		}
 	}
 	if (oldest->texture) {
-		SDL_DestroyTexture(oldest->texture);
+		drawImageFree(oldest->texture);
 	}
 	memset(oldest, 0, sizeof(*oldest));
 	int const dimension = size <= 36 ? 512 : 1024;
@@ -113,10 +115,10 @@ static struct Atlas* atlasFor(enum FaceId face, int size) {
 	for (int i = 0; i < dimension * dimension; ++i) {
 		pixels[i] = (uint32_t) alpha[i] << 24 | 0xFFFFFF;
 	}
-	oldest->texture = SDL_CreateTexture(app.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, dimension, dimension);
-	SDL_UpdateTexture(oldest->texture, NULL, pixels, dimension * 4);
-	SDL_SetTextureBlendMode(oldest->texture, SDL_BLENDMODE_BLEND);
-	SDL_SetTextureScaleMode(oldest->texture, SDL_ScaleModeNearest);
+	oldest->texture = drawImageMake(dimension, dimension, DRAW_ARGB8888, DRAW_BLEND);
+	if (oldest->texture) {
+		drawImageUpload(oldest->texture, pixels, dimension * 4);
+	}
 	free(pixels);
 	free(alpha);
 	int ascent, descent, gap;
@@ -173,8 +175,6 @@ int textDraw(enum FaceId face, int size, int x, int y, SDL_Color color, const ch
 	if (!atlas) {
 		return 0;
 	}
-	SDL_SetTextureColorMod(atlas->texture, color.r, color.g, color.b);
-	SDL_SetTextureAlphaMod(atlas->texture, color.a);
 	float pen = (float) x;
 	for (const char* p = text; *p;) {
 		const stbtt_packedchar* g = glyphFor(atlas, nextCode(&p));
@@ -182,7 +182,7 @@ int textDraw(enum FaceId face, int size, int x, int y, SDL_Color color, const ch
 		if (gw && gh) {
 			SDL_Rect const from = { g->x0, g->y0, gw, gh };
 			SDL_Rect const to = { (int) (pen + g->xoff + 0.5f), y + atlas->ascent + (int) (g->yoff + 0.5f), gw, gh };
-			SDL_RenderCopy(app.renderer, atlas->texture, &from, &to);
+			drawImage(atlas->texture, &from, &to, color);
 		}
 		pen += g->xadvance;
 	}
