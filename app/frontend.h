@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// armgba, armGBA's own frontend: what its files share. main.c runs the core; settings.c keeps the
+// arq_gba, arqGBA's own frontend: what its files share. main.c runs the core; settings.c keeps the
 // frontend's settings and the core's options; ui.c draws the menus and messages; play.c has save
 // states, rewind, run-ahead, screenshots and recording; cheats.c, net.c and cheevos.c the rest.
 
@@ -188,7 +188,7 @@ extern const char* const buttonNames[KEYS];
 // Directories, made at start.
 extern char configDirectory[PATH_SIZE];
 // The BIOS, save, state and screenshot folders in use, chosen by the Folders settings (the save folder
-// as each game loads), and armGBA's own.
+// as each game loads), and arqGBA's own.
 extern char systemDirectory[PATH_SIZE];
 // The Games folder and its consoles' as chosen, "" for a console's not found.
 extern char gamesDirectory[PATH_SIZE];

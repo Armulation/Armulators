@@ -2,8 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
-#ifndef ARMULATORS_WORKERS_H
-#define ARMULATORS_WORKERS_H
+#ifndef ARQULATORS_WORKERS_H
+#define ARQULATORS_WORKERS_H
 
 // Threads that run a job for each of a few indices at once: index 0 on the caller's thread, the
 // others on threads of their own, which wait between runs spinning briefly, then asleep.

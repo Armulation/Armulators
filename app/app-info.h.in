@@ -5,8 +5,8 @@
 
 // The app's names, from app.cmake.
 
-#ifndef ARMGBA_FRONTEND_APP_INFO_H
-#define ARMGBA_FRONTEND_APP_INFO_H
+#ifndef ARQ_GBA_FRONTEND_APP_INFO_H
+#define ARQ_GBA_FRONTEND_APP_INFO_H
 
 #define APP_ID "@APP_ID@"
 #define APP_NAME "@APP_NAME@"

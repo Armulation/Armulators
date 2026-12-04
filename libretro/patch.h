@@ -2,8 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
-#ifndef ARMULATORS_PATCH_H
-#define ARMULATORS_PATCH_H
+#ifndef ARQULATORS_PATCH_H
+#define ARQULATORS_PATCH_H
 
 // Soft patches, as RetroArch applies them: a game's IPS, UPS or BPS patch beside it, named as the
 // game is, with .ips, .ups or .bps in place of its extension ("Game.zip#Game.z64" takes the

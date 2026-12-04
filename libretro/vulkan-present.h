@@ -3,4 +3,4 @@
 #pragma once
 
 // Private, optional frontend extension. Data is a const VkglSharing** (vkgl.h).
-#define ARMULATORS_ENVIRONMENT_VULKAN_SHARING (0x20000u | 0x4150u)
+#define ARQULATORS_ENVIRONMENT_VULKAN_SHARING (0x20000u | 0x4150u)
