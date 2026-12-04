@@ -13,6 +13,12 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <unistd.h>
+#if defined(__linux__) && __has_include(<linux/dma-heap.h>)
+#define VKGL_DMA_HEAP 1
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <linux/dma-heap.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3207,6 +3213,94 @@ static void glBlitFramebuffer_(GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint
 
 // ---- The frontend's picture
 
+#ifdef VKGL_DMA_HEAP
+// For drivers that import dma-bufs but never export them (Arm's Mali blob): the picture's memory
+// from the kernel's system DMA-BUF heap, imported as a linear image with an explicit DRM modifier.
+static bool sharedPictureImport(int index, unsigned width, unsigned height, VkImageUsageFlags usage) {
+	struct Img* img = &V.sharedPicture[index].image;
+	PFN_vkEnumerateDeviceExtensionProperties extensionsOf = (void*) V.frontend.getInstanceProcAddr(V.instance, "vkEnumerateDeviceExtensionProperties");
+	PFN_vkGetMemoryFdPropertiesKHR fdProperties = (void*) vkGetDeviceProcAddr(V.device, "vkGetMemoryFdPropertiesKHR");
+	bool modifiers = false;
+	uint32_t count = 0;
+	if (extensionsOf && extensionsOf(V.gpu, NULL, &count, NULL) == VK_SUCCESS && count) {
+		VkExtensionProperties* all = calloc(count, sizeof *all);
+		if (all && extensionsOf(V.gpu, NULL, &count, all) == VK_SUCCESS) {
+			for (uint32_t i = 0; i < count; ++i) modifiers |= !strcmp(all[i].extensionName, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+		}
+		free(all);
+	}
+	if (!modifiers || !fdProperties) { fprintf(stderr, "Vulkan image sharing: no DRM format modifiers to import with\n"); return false; }
+	int heap = open("/dev/dma_heap/system", O_RDWR | O_CLOEXEC);
+	if (heap < 0) { fprintf(stderr, "Vulkan image sharing: no system DMA-BUF heap\n"); return false; }
+	VkDeviceSize const pitch = ((VkDeviceSize) width * 4 + 63) & ~(VkDeviceSize) 63;
+	// (an explicit layout's size must be 0: the image's memory requirements give it)
+	VkSubresourceLayout plane = { .offset = 0, .size = 0, .rowPitch = pitch };
+	VkImageDrmFormatModifierExplicitCreateInfoEXT linear = { .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+		.drmFormatModifier = 0 /* DRM_FORMAT_MOD_LINEAR */, .drmFormatModifierPlaneCount = 1, .pPlaneLayouts = &plane };
+	VkExternalMemoryImageCreateInfo handles = { .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, .pNext = &linear,
+		.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT };
+	VkImageCreateInfo info = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .pNext = &handles,
+		.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+		.extent = { width, height, 1 }, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+		.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, .usage = usage, .sharingMode = VK_SHARING_MODE_EXCLUSIVE };
+	VkResult const made = vkCreateImage(V.device, &info, NULL, &img->image);
+	if (made != VK_SUCCESS) {
+		fprintf(stderr, "Vulkan image sharing: linear modifier image creation failed (%d)\n", made);
+		img->image = VK_NULL_HANDLE;
+		close(heap);
+		return false;
+	}
+	VkMemoryRequirements need;
+	vkGetImageMemoryRequirements(V.device, img->image, &need);
+	VkDeviceSize const page = (VkDeviceSize) sysconf(_SC_PAGESIZE);
+	VkDeviceSize size = need.size > pitch * height ? need.size : pitch * height;
+	size = (size + page - 1) / page * page;
+	struct dma_heap_allocation_data allocated = { .len = size, .fd_flags = O_RDWR | O_CLOEXEC };
+	int const got = ioctl(heap, DMA_HEAP_IOCTL_ALLOC, &allocated);
+	close(heap);
+	if (got < 0) goto fail;
+	V.sharedPicture[index].fd = (int) allocated.fd;
+	VkMemoryFdPropertiesKHR fdp = { .sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR };
+	if (fdProperties(V.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, (int) allocated.fd, &fdp) != VK_SUCCESS) goto fail;
+	int const type = memoryType(need.memoryTypeBits & fdp.memoryTypeBits, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+	if (type < 0) goto fail;
+	// Vulkan owns the descriptor it imports; the frontend gets the other.
+	int const imported = dup((int) allocated.fd);
+	if (imported < 0) goto fail;
+	VkMemoryDedicatedAllocateInfo dedicated = { .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = img->image };
+	VkImportMemoryFdInfoKHR import = { .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, .pNext = &dedicated,
+		.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, .fd = imported };
+	VkMemoryAllocateInfo allocation = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &import,
+		.allocationSize = size, .memoryTypeIndex = (uint32_t) type };
+	if (vkAllocateMemory(V.device, &allocation, NULL, &img->memory) != VK_SUCCESS) { close(imported); goto fail; }
+	if (vkBindImageMemory(V.device, img->image, img->memory, 0) != VK_SUCCESS) goto fail;
+	VkImageViewCreateInfo view = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = img->image,
+		.viewType = VK_IMAGE_VIEW_TYPE_2D, .format = VK_FORMAT_R8G8B8A8_UNORM,
+		.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+	if (vkCreateImageView(V.device, &view, NULL, &img->view) != VK_SUCCESS) goto fail;
+	V.sharedPicture[index].layout = plane;
+	V.sharedPicture[index].layout.size = pitch * height;
+	img->format = VK_FORMAT_R8G8B8A8_UNORM; img->aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+	img->width = width; img->height = height; img->samples = 1; img->layout = VK_IMAGE_LAYOUT_UNDEFINED;
+	V.sharedPicture[index].serial = ++V.sharedSerial;
+	static bool told;
+	if (!told) {
+		fprintf(stderr, "Vulkan image sharing: imported from the system DMA-BUF heap (linear, pitch %llu)\n", (unsigned long long) pitch);
+		told = true;
+	}
+	return true;
+fail:
+	fprintf(stderr, "Vulkan image sharing: DMA-BUF heap import failed\n");
+	if (V.sharedPicture[index].fd >= 0) close(V.sharedPicture[index].fd);
+	V.sharedPicture[index].fd = -1;
+	if (img->view) vkDestroyImageView(V.device, img->view, NULL);
+	if (img->image) vkDestroyImage(V.device, img->image, NULL);
+	if (img->memory) vkFreeMemory(V.device, img->memory, NULL);
+	memset(img, 0, sizeof *img);
+	return false;
+}
+#endif
+
 static bool sharedPictureMake(int index, unsigned width, unsigned height) {
 	struct Img* img = &V.sharedPicture[index].image;
 	if (img->image && img->width == (int) width && img->height == (int) height) return true;
@@ -3228,6 +3322,9 @@ static bool sharedPictureMake(int index, unsigned width, unsigned height) {
 	VkImageFormatProperties2 available = { .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &export };
 	VkResult support = properties(V.gpu, &query, &available);
 	if (support != VK_SUCCESS || !(export.externalMemoryProperties.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
+#ifdef VKGL_DMA_HEAP
+		if (sharedPictureImport(index, width, height, usage)) return true;
+#endif
 		fprintf(stderr, "Vulkan image sharing: linear export unsupported (%d, features %u)\n", support, export.externalMemoryProperties.externalMemoryFeatures);
 		return false;
 	}

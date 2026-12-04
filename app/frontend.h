@@ -336,6 +336,8 @@ bool hwSharedStart(void);
 void hwSharedStop(void);
 bool hwSharedReady(void);
 bool hwSharedPresent(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image);
+bool hwSharedFences(void);
+bool hwSharedPresentFenced(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image, int ready, int* done);
 bool hwVulkanCanPresent(void);
 bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height);
 void hwVulkanRendererReady(void);
