@@ -7,7 +7,7 @@
 //
 // A program is linked once for each set of specialization constants it's used with. The constants are
 // #defined after the GLSL's #version line, where SPIRV-Cross reads them as SPIRV_CROSS_CONSTANT_ID_n.
-// When it's linked, its samplers and uniform blocks are bound by the names armulators-spirv gave them.
+// When it's linked, its samplers and uniform blocks are bound by the names arqulators-spirv gave them.
 // Binding N's texture goes to unit N and its uniform block to binding point N. The push constants are a
 // uniform block, written to the stream when a draw needs them, and go to GGL_PUSH_BINDING.
 
@@ -57,7 +57,7 @@ GfxProgram* gglCreateProgram(GfxDevice* device, const struct GfxProgramInfo* inf
 	p->glsl[1] = p->compute ? NULL : info->fragment.glsl;
 	snprintf(p->name, sizeof p->name, "%s", info->name ? info->name : "a program");
 	for (int i = 0; i < (p->compute ? 1 : 2); ++i) {
-		const struct ArmulatorsGlsl* g = p->glsl[i];
+		const struct ArqulatorsGlsl* g = p->glsl[i];
 		if (!g || !g->es || !g->desktop) {
 			gfxFail(device, "%s has no GLSL for GL (%s)", p->name, g && g->layout ? g->layout : "its code isn't GFX_CODE's");
 			free(p);
@@ -106,7 +106,7 @@ void gglDestroyProgram(GfxDevice* device, GfxProgram* program) {
 }
 
 // Returns a stage's source for the context.
-static const char* sourceOf(struct GglDev* d, const struct ArmulatorsGlsl* g) {
+static const char* sourceOf(struct GglDev* d, const struct ArqulatorsGlsl* g) {
 	return d->es ? g->es : g->desktop;
 }
 
@@ -146,7 +146,7 @@ static size_t definesOf(struct GglProg* p, const uint32_t* specs, char* defines,
 // of the program shares (GLSL ES only links stages of one version, so each gets the newest), then the
 // defines, then the shader's body. It's checked right away, or when check is false (compiling in the
 // background) any error is left for the link to report.
-static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArmulatorsGlsl* g, const char* version, const char* defines,
+static GLuint compile(struct GglDev* d, struct GglProg* p, GLenum kind, const struct ArqulatorsGlsl* g, const char* version, const char* defines,
                       bool check) {
 	const char* source = sourceOf(d, g);
 	const char* body = strchr(source, '\n');

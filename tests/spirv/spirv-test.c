@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// Test for armulators_spirv() (see tests/CMakeLists.txt). It looks through the SPIR-V that armulators-spirv
+// Test for arqulators_spirv() (see tests/CMakeLists.txt). It looks through the SPIR-V that arqulators-spirv
 // made when this test was built, and checks that it has what each shader and its build asked for.
 
 #include "blit.frag.h"

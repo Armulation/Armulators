@@ -7,8 +7,8 @@
 // links against libEGL, and a machine without it simply has no context. There are two kinds. One is a
 // context of its own with no window, for a headless runner; it tries Mesa's surfaceless platform first,
 // then the default display. The other shares objects with the EGL context current on the thread (a
-// libretro frontend's), for a renderer that draws on a thread of its own. Taken from armPSX's and
-// armN64's gles.c.
+// libretro frontend's), for a renderer that draws on a thread of its own. Taken from arqPSX's and
+// arqN64's gles.c.
 
 #pragma once
 

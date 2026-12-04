@@ -564,7 +564,7 @@ void hwSharedStop(void) {
 
 bool hwSharedStart(void) {
 	if (external.ready) return true;
-	if (getenv("ARMULATORS_VULKAN_READBACK") || gfxGl()) return false;
+	if (getenv("ARQULATORS_VULKAN_READBACK") || gfxGl()) return false;
 	if (!glRenderer()) return false;
 	// SDL may have released its context after the previous core stopped.
 	SDL_RenderFlush(app.renderer);

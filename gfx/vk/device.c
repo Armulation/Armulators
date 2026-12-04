@@ -484,8 +484,8 @@ static bool ownDevice(struct VkDev* d, char* error, size_t errorSize) {
 	}
 	free(available);
 
-	const char* name = d->options.application ? d->options.application : "Armulators";
-	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, name, 1, "Armulators gfx", 1, version };
+	const char* name = d->options.application ? d->options.application : "Arqulators";
+	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, name, 1, "Arqulators gfx", 1, version };
 	VkInstanceCreateInfo info = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, layerFound ? 1u : 0u, layerFound ? &layer : NULL,
 		                          extensionCount, extensions };
 	if (d->vk.CreateInstance(&info, NULL, &d->instance) != VK_SUCCESS || !loadInstance(d, get)) {

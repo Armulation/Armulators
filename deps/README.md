@@ -21,4 +21,4 @@ libretro-common's archive reading, the emulator passes that target to the app in
   see its README), which `tools/spirv` builds in to write each shader's GLSL for gfx's GL backend. A
   build tool's only: nothing of it is in the cores or the app.
 
-glslang and the Vulkan headers are the files armN64 and armPSX carried, unchanged but for glslang's README.
+glslang and the Vulkan headers are the files arqN64 and arqPSX carried, unchanged but for glslang's README.

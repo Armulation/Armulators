@@ -1302,12 +1302,12 @@ static void drawHints(int x, int y, int u, const struct Hint* hints, int count) 
 	}
 }
 
-// The header's height: room for ARMGBA, the tabs and where you are.
-// Whether the top menus' tabs take a row of their own under ARMGBA, as on a phone in portrait where
+// The header's height: room for ARQGBA, the tabs and where you are.
+// Whether the top menus' tabs take a row of their own under ARQGBA, as on a phone in portrait where
 // they don't fit beside it.
 static bool tabsOwnRow;
 
-// The row with ARMGBA, and the tabs' own row.
+// The row with ARQGBA, and the tabs' own row.
 static int titleRowHeight(int u) {
 	return u * 11 / 4;
 }
@@ -1320,7 +1320,7 @@ static int headerHeight(int u) {
 	return titleRowHeight(u) + (tabsOwnRow ? tabsRowHeight(u) : 0);
 }
 
-// The header (ARMGBA and where you are) across the window, panel; returns where the content starts.
+// The header (ARQGBA and where you are) across the window, panel; returns where the content starts.
 static int drawPanel(SDL_Rect panel, int u, const char* where) {
 	int const headerH = headerHeight(u), titleRow = titleRowHeight(u), inset = u + u / 2;
 	int const titleSize = u * 8 / 5, whereSize = u * 9 / 10;
@@ -1411,7 +1411,7 @@ static void drawHelp(const char* help, int x, int y, int width, int size, int li
 	}
 }
 
-// The tabs, right of ARMGBA in the header: the one shown in the accent color and underlined.
+// The tabs, right of ARQGBA in the header: the one shown in the accent color and underlined.
 static void drawTabs(SDL_Rect panel, int u) {
 	int const size = u, gap = u * 3 / 2, headerH = headerHeight(u), inset = u + u / 2;
 	// On a row of their own, each in an equal share of the width.
@@ -1690,7 +1690,7 @@ static void drawMenu(int width, int height, int u) {
 		}
 	}
 	int const helpH = helpLines ? helpLine * helpLines + u / 3 : 0;
-	// The tabs go under ARMGBA when they don't fit beside it.
+	// The tabs go under ARQGBA when they don't fit beside it.
 	int tabsW = 0;
 	for (int i = 0; i < TABS; ++i) {
 		tabsW += textWidth(FACE_STRONG, u, tabNames[i]) + (i ? u * 3 / 2 : 0);

@@ -6,7 +6,7 @@
 // gfx on GL (gfx/gl). The device runs on a GL context that the caller created and keeps current while it
 // calls gfx (SDL's, EGL's or a libretro frontend's), GLES 3.0 or desktop GL 3.3 core and up. Storage
 // buffers, storage textures and compute need GLES 3.1 or GL 4.3. Programs use the GLSL that
-// armulators_spirv generates alongside each shader's SPIR-V (GFX_CODE).
+// arqulators_spirv generates alongside each shader's SPIR-V (GFX_CODE).
 //
 // gfx textures keep Vulkan's row order on GL too: row 0 is a picture's first row, at the top of what's
 // drawn. GL shows a framebuffer's row 0 at the bottom, so a pass into one (the window or a libretro

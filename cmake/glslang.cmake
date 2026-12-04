@@ -1,24 +1,24 @@
 # glslang (Khronos) compiles the renderers' shaders. Only its GLSL front end and SPIR-V back end are
-# built, from the sources in ARMULATORS_GLSLANG_DIR (16.5.0, deps/glslang), and without glslang's own
+# built, from the sources in ARQULATORS_GLSLANG_DIR (16.5.0, deps/glslang), and without glslang's own
 # CMake files, because they ask for a newer CMake than our builds have.
 #
-#   armulators_glslang()
+#   arqulators_glslang()
 #
-# creates armulators-glslang, a static library with glslang's C interface (glslang_c_interface.h), once.
-# It's for cores that compile shaders at run time and for armulators-spirv. It needs C++, so call it
+# creates arqulators-glslang, a static library with glslang's C interface (glslang_c_interface.h), once.
+# It's for cores that compile shaders at run time and for arqulators-spirv. It needs C++, so call it
 # after enable_language(CXX). The library is only built when a target links it.
 
-set(ARMULATORS_GLSLANG_DIR "${CMAKE_CURRENT_LIST_DIR}/../deps/glslang" CACHE PATH "glslang's source")
+set(ARQULATORS_GLSLANG_DIR "${CMAKE_CURRENT_LIST_DIR}/../deps/glslang" CACHE PATH "glslang's source")
 
-function(armulators_glslang)
-	if(TARGET armulators-glslang)
+function(arqulators_glslang)
+	if(TARGET arqulators-glslang)
 		return()
 	endif()
-	set(GLSLANG ${ARMULATORS_GLSLANG_DIR})
+	set(GLSLANG ${ARQULATORS_GLSLANG_DIR})
 	if(NOT EXISTS ${GLSLANG}/glslang/MachineIndependent/ShaderLang.cpp)
-		message(FATAL_ERROR "glslang's source isn't in ${GLSLANG} (ARMULATORS_GLSLANG_DIR)")
+		message(FATAL_ERROR "glslang's source isn't in ${GLSLANG} (ARQULATORS_GLSLANG_DIR)")
 	endif()
-	set(info ${CMAKE_BINARY_DIR}/armulators-glslang-info)
+	set(info ${CMAKE_BINARY_DIR}/arqulators-glslang-info)
 	file(WRITE ${info}/glslang/build_info.h
 		"#ifndef GLSLANG_BUILD_INFO\n#define GLSLANG_BUILD_INFO\n"
 		"#define GLSLANG_VERSION_MAJOR 16\n#define GLSLANG_VERSION_MINOR 5\n#define GLSLANG_VERSION_PATCH 0\n#define GLSLANG_VERSION_FLAVOR \"\"\n"
@@ -46,11 +46,11 @@ function(armulators_glslang)
 		SPIRV/SpvTools.cpp SPIRV/disassemble.cpp SPIRV/CInterface/spirv_c_interface.cpp)
 	list(TRANSFORM sources PREPEND ${GLSLANG}/)
 	find_package(Threads REQUIRED)
-	add_library(armulators-glslang STATIC ${sources})
-	set_target_properties(armulators-glslang PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
+	add_library(arqulators-glslang STATIC ${sources})
+	set_target_properties(arqulators-glslang PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON
 		CXX_VISIBILITY_PRESET hidden POSITION_INDEPENDENT_CODE ON EXCLUDE_FROM_ALL ON)
-	target_include_directories(armulators-glslang PUBLIC ${GLSLANG} ${info})
-	target_compile_definitions(armulators-glslang PUBLIC ENABLE_SPIRV GLSLANG_OSINCLUDE_UNIX ENABLE_OPT=0)
-	target_compile_options(armulators-glslang PRIVATE -w)
-	target_link_libraries(armulators-glslang PUBLIC Threads::Threads)
+	target_include_directories(arqulators-glslang PUBLIC ${GLSLANG} ${info})
+	target_compile_definitions(arqulators-glslang PUBLIC ENABLE_SPIRV GLSLANG_OSINCLUDE_UNIX ENABLE_OPT=0)
+	target_compile_options(arqulators-glslang PRIVATE -w)
+	target_link_libraries(arqulators-glslang PUBLIC Threads::Threads)
 endfunction()

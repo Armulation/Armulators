@@ -11,7 +11,7 @@
 // ends at gfxFlush with a fence, and its streams wait for that fence before they're written again.
 //
 // Naming: the device's functions are gglX, GL's own functions are gl.X (loaded from the caller's
-// getProcAddress, the same way armPSX's and armN64's renderers load theirs), and GL's constants are GL_X.
+// getProcAddress, the same way arqPSX's and arqN64's renderers load theirs), and GL's constants are GL_X.
 
 #pragma once
 
@@ -21,10 +21,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// What armulators-spirv writes next to a shader's SPIR-V (tools/spirv/glsl.cpp describes the layout).
-#ifndef ARMULATORS_GLSL_DEFINED
-#define ARMULATORS_GLSL_DEFINED
-struct ArmulatorsGlsl {
+// What arqulators-spirv writes next to a shader's SPIR-V (tools/spirv/glsl.cpp describes the layout).
+#ifndef ARQULATORS_GLSL_DEFINED
+#define ARQULATORS_GLSL_DEFINED
+struct ArqulatorsGlsl {
 	const char* es;
 	const char* desktop;
 	const char* layout;
@@ -326,7 +326,7 @@ struct GglLinked {
 	bool pending;
 	uint64_t key;
 	// The location of its gfx_flip uniform (-1 if it has none) and the value it's set to (see
-	// armulators-spirv's glsl.cpp).
+	// arqulators-spirv's glsl.cpp).
 	GLint flipAt;
 	float flip[2];
 };
@@ -334,7 +334,7 @@ struct GglLinked {
 struct GglProg {
 	bool compute;
 	// The GLSL of its shaders: vertex and fragment, or compute alone.
-	const struct ArmulatorsGlsl* glsl[2];
+	const struct ArqulatorsGlsl* glsl[2];
 	enum GfxBindingType bindings[GFX_BINDINGS_MAX];
 	int constantBytes, specs;
 	// From its layout: whether it has push constants, and each specialization constant's type ('u', 'i',

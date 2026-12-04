@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 
-// gfx is Armulators' graphics layer: one C interface that renderers draw through, over the GPU's own
+// gfx is Arqulators' graphics layer: one C interface that renderers draw through, over the GPU's own
 // API (Vulkan in gfx/vk, GL later), much as Ryubing's renderers sit on its GAL. A renderer creates
-// buffers, textures and programs (SPIR-V from armulators_spirv()), and records passes that draw into
+// buffers, textures and programs (SPIR-V from arqulators_spirv()), and records passes that draw into
 // textures, compute dispatches, copies and readbacks. The device turns these into the API's own work and
 // keeps barriers, layouts, descriptor sets, pipelines and memory out of the renderer's way.
 //
@@ -230,14 +230,14 @@ enum GfxBindingType {
 	GFX_BIND_TARGET,
 };
 
-// A shader as armulators_spirv builds it: its SPIR-V for Vulkan, and its GLSL for GL (the struct
-// ArmulatorsGlsl in its header). GFX_CODE(name) fills one in from the shader's header, as in
+// A shader as arqulators_spirv builds it: its SPIR-V for Vulkan, and its GLSL for GL (the struct
+// ArqulatorsGlsl in its header). GFX_CODE(name) fills one in from the shader's header, as in
 // GFX_CODE(blit_frag).
-struct ArmulatorsGlsl;
+struct ArqulatorsGlsl;
 struct GfxCode {
 	const uint32_t* words;
 	size_t size;
-	const struct ArmulatorsGlsl* glsl;
+	const struct ArqulatorsGlsl* glsl;
 };
 #define GFX_CODE(name) { name, sizeof name, &name##_glsl }
 

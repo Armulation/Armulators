@@ -15,8 +15,8 @@ cmake -DDESCRIPTOR="$root/app.cmake" -DOUT="$out/app.sh" -P "$here/../describe.c
 . "$out/app.sh"
 cmake -DDESCRIPTOR="$root/app.cmake" -DIN="$here/app.desktop.in" -DOUT="$out/$APP_ID.desktop" -P "$here/../describe.cmake"
 cp "$root/app/icon.png" "$out/$APP_ID.png"
-docker build -q -t armulators-appimage "$here" > /dev/null
-docker run --rm -u "$(id -u):$(id -g)" -v "$out:/out" -w /out -e APP_ID="$APP_ID" -e APP_NAME="$APP_NAME" armulators-appimage sh -c '
+docker build -q -t arqulators-appimage "$here" > /dev/null
+docker run --rm -u "$(id -u):$(id -g)" -v "$out:/out" -w /out -e APP_ID="$APP_ID" -e APP_NAME="$APP_NAME" arqulators-appimage sh -c '
 	set -e
 	for arch in x86_64 aarch64; do
 		rm -rf AppDir-$arch

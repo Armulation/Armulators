@@ -1,6 +1,6 @@
-# Armulators
+# Arqulators
 
-Code shared by armGBA, armN64 and armPSX.
+Code shared by arqGBA, arqN64 and arqPSX.
 
 - `emit/a64`, `emit/x64`, `emit/a32`: header-only AArch64, x86-64 and ARMv7 code generators for the
   recompilers.
@@ -23,28 +23,28 @@ Code shared by armGBA, armN64 and armPSX.
   frontend's (`gfx-vulkan.h`), memory from AMD's Vulkan Memory Allocator, and pipelines made once for
   each state, fewer where the GPU has extended dynamic state. GL's is `gfx/gl` (`gfx-gl.h`): GLES 3.0 or
   GL 3.3 core and up, on a context its caller made, running the same shaders as GLSL. Made by
-  `armulators_gfx()` (`cmake/gfx.cmake`); `tests/gfx` draws with it on the machine's Vulkan and GL, and
+  `arqulators_gfx()` (`cmake/gfx.cmake`); `tests/gfx` draws with it on the machine's Vulkan and GL, and
   `gfx-alloc-bench` there times VMA against allocations of gfx's own on the device it runs on.
-- `cmake/vulkan.cmake`: what a Vulkan renderer builds with. `armulators-vulkan` has Vulkan's headers
+- `cmake/vulkan.cmake`: what a Vulkan renderer builds with. `arqulators-vulkan` has Vulkan's headers
   (`deps/vulkan`) and libretro's Vulkan interface (`libretro/vulkan/libretro_vulkan.h`).
-  `armulators_spirv()` (`cmake/spirv.cmake`) compiles shaders to SPIR-V as the core builds, by
+  `arqulators_spirv()` (`cmake/spirv.cmake`) compiles shaders to SPIR-V as the core builds, by
   `tools/spirv`, into headers the renderer includes, with each shader's GLSL for gfx's GL backend beside
-  it (by SPIRV-Cross). `armulators_glslang()` (`cmake/glslang.cmake`)
-  makes `armulators-glslang`, glslang for a core that compiles shaders as it runs.
+  it (by SPIRV-Cross). `arqulators_glslang()` (`cmake/glslang.cmake`)
+  makes `arqulators-glslang`, glslang for a core that compiles shaders as it runs.
 - `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its
   README), glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's
   Vulkan Memory Allocator 3.5.0 (`deps/vma`) and SPIRV-Cross's GLSL backend (`deps/SPIRV-Cross`, a build
   tool's only).
-- `tests/`: Armulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`
+- `tests/`: Arqulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`
   in `build`).
 
 An emulator takes it as a submodule and adds it with `add_subdirectory`:
 
 ```cmake
-add_subdirectory(armulators)
-target_link_libraries(cpu PRIVATE armulators-emit)
-target_link_libraries(core_libretro PRIVATE armulators-libretro)
-target_link_options(core_libretro PRIVATE -Wl,--version-script=${ARMULATORS_LINK_SCRIPT})
+add_subdirectory(arqulators)
+target_link_libraries(cpu PRIVATE arqulators-emit)
+target_link_libraries(core_libretro PRIVATE arqulators-libretro)
+target_link_options(core_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT})
 ```
 
 The app is added from the emulator's own CMakeLists.txt, with its core's sources and its hooks:
@@ -52,8 +52,8 @@ The app is added from the emulator's own CMakeLists.txt, with its core's sources
 ```cmake
 option(EMU_APP "Build the standalone app" OFF)
 if(EMU_APP)
-	add_subdirectory(armulators)
-	armulators_app(emu-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
+	add_subdirectory(arqulators)
+	arqulators_app(emu-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
 		SOURCES ${LIBRETRO_SOURCES} app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro LIBS emu)
 endif()
 ```
@@ -69,24 +69,24 @@ recording uses immediate downloads to preserve frame order. RetroArch uses its e
 For reproducible timing, `--benchmark FRAMES CSV game` runs every frame without pacing and
 writes run/presentation times and image dimensions. `--benchmark-paced` keeps normal pacing.
 
-Its AppImages are built from the emulator's folder with `armulators/package/appimage/build.sh`, then
-`package.sh` beside it, and its APK with `armulators/package/android/build.sh`.
+Its AppImages are built from the emulator's folder with `arqulators/package/appimage/build.sh`, then
+`package.sh` beside it, and its APK with `arqulators/package/android/build.sh`.
 
-A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Armulators (so not zlib):
+A Vulkan renderer takes `cmake/vulkan.cmake`, which needs nothing else of Arqulators (so not zlib):
 
 ```cmake
-include(armulators/cmake/vulkan.cmake)
-target_link_libraries(renderer PRIVATE armulators-vulkan)
-armulators_spirv(renderer shaders/blit.vert shaders/blit.frag)    # #include "blit.frag.h"
+include(arqulators/cmake/vulkan.cmake)
+target_link_libraries(renderer PRIVATE arqulators-vulkan)
+arqulators_spirv(renderer shaders/blit.vert shaders/blit.frag)    # #include "blit.frag.h"
 # and for shaders compiled as the core runs:
 enable_language(CXX)
-armulators_glslang()
-target_link_libraries(renderer PRIVATE armulators-glslang)
+arqulators_glslang()
+target_link_libraries(renderer PRIVATE arqulators-glslang)
 ```
 
-`armulators-spirv` is built for the machine building: in the same build when it's for that machine and
+`arqulators-spirv` is built for the machine building: in the same build when it's for that machine and
 has C++, otherwise as a build of its own with the machine's compilers (`tools/spirv`), or not at all
-when `ARMULATORS_SPIRV_TOOL` names one.
+when `ARQULATORS_SPIRV_TOOL` names one.
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
 (`LICENSE`), except `libretro/libretro.h` and `libretro/vulkan/libretro_vulkan.h` (MIT, their own

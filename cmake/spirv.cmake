@@ -1,6 +1,6 @@
-# Compiles shaders to SPIR-V while a target builds, using armulators-spirv (tools/spirv/spirv.c) and glslang.
+# Compiles shaders to SPIR-V while a target builds, using arqulators-spirv (tools/spirv/spirv.c) and glslang.
 #
-#   armulators_spirv(target shader... [DEFINES name[=value]...] [INCLUDES folder...]
+#   arqulators_spirv(target shader... [DEFINES name[=value]...] [INCLUDES folder...]
 #                    [DEPENDS file...] [PREFIX prefix] [VULKAN 1.0|1.1|1.2|1.3])
 #
 # Each shader (Vulkan GLSL with its own #version: .vert, .frag, .comp, .geom, .tesc or .tese) becomes a
@@ -12,65 +12,65 @@
 # made again when those change. By default that's the .glsl files next to each shader. VULKAN is the
 # lowest Vulkan version the SPIR-V is for, 1.0 by default. Call this in the directory that made the target.
 #
-# armulators-spirv is built for the build machine. It's built inside this build when that targets the
+# arqulators-spirv is built for the build machine. It's built inside this build when that targets the
 # same machine and has C++, as a separate build (tools/spirv) otherwise, or not at all when
-# ARMULATORS_SPIRV_TOOL names one that's already built.
+# ARQULATORS_SPIRV_TOOL names one that's already built.
 
 include(${CMAKE_CURRENT_LIST_DIR}/glslang.cmake)
-set(ARMULATORS_SPIRV_SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../tools/spirv CACHE INTERNAL "")
+set(ARQULATORS_SPIRV_SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/../tools/spirv CACHE INTERNAL "")
 # SPIRV-Cross's GLSL backend turns each shader's SPIR-V into GLSL for gfx's GL backend.
-set(ARMULATORS_SPIRV_CROSS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps/SPIRV-Cross CACHE PATH "SPIRV-Cross's source")
+set(ARQULATORS_SPIRV_CROSS_DIR ${CMAKE_CURRENT_LIST_DIR}/../deps/SPIRV-Cross CACHE PATH "SPIRV-Cross's source")
 
-# Sets OUT to armulators-spirv's sources: its own, plus SPIRV-Cross's parser and GLSL backend.
-function(armulators_spirv_sources OUT)
-	set(cross ${ARMULATORS_SPIRV_CROSS_DIR})
-	set(${OUT} ${ARMULATORS_SPIRV_SOURCE_DIR}/spirv.c ${ARMULATORS_SPIRV_SOURCE_DIR}/glsl.cpp ${cross}/spirv_cross.cpp
+# Sets OUT to arqulators-spirv's sources: its own, plus SPIRV-Cross's parser and GLSL backend.
+function(arqulators_spirv_sources OUT)
+	set(cross ${ARQULATORS_SPIRV_CROSS_DIR})
+	set(${OUT} ${ARQULATORS_SPIRV_SOURCE_DIR}/spirv.c ${ARQULATORS_SPIRV_SOURCE_DIR}/glsl.cpp ${cross}/spirv_cross.cpp
 		${cross}/spirv_parser.cpp ${cross}/spirv_cross_parsed_ir.cpp ${cross}/spirv_cfg.cpp ${cross}/spirv_glsl.cpp PARENT_SCOPE)
 endfunction()
-set(ARMULATORS_SPIRV_TOOL "" CACHE FILEPATH "armulators-spirv built for this machine, used in place of building it")
+set(ARQULATORS_SPIRV_TOOL "" CACHE FILEPATH "arqulators-spirv built for this machine, used in place of building it")
 
-# Sets COMMAND to the command that runs armulators-spirv, and DEPENDS to what running it has to wait for.
-function(armulators_spirv_tool COMMAND DEPENDS)
-	if(ARMULATORS_SPIRV_TOOL)
-		set(${COMMAND} ${ARMULATORS_SPIRV_TOOL} PARENT_SCOPE)
-		set(${DEPENDS} ${ARMULATORS_SPIRV_TOOL} PARENT_SCOPE)
+# Sets COMMAND to the command that runs arqulators-spirv, and DEPENDS to what running it has to wait for.
+function(arqulators_spirv_tool COMMAND DEPENDS)
+	if(ARQULATORS_SPIRV_TOOL)
+		set(${COMMAND} ${ARQULATORS_SPIRV_TOOL} PARENT_SCOPE)
+		set(${DEPENDS} ${ARQULATORS_SPIRV_TOOL} PARENT_SCOPE)
 	elseif(NOT CMAKE_CROSSCOMPILING AND CMAKE_CXX_COMPILER_LOADED)
-		if(NOT TARGET armulators-spirv)
-			armulators_glslang()
-			armulators_spirv_sources(sources)
-			add_executable(armulators-spirv ${sources})
-			target_include_directories(armulators-spirv PRIVATE ${ARMULATORS_SPIRV_CROSS_DIR})
-			target_link_libraries(armulators-spirv armulators-glslang)
-			set_target_properties(armulators-spirv PROPERTIES C_STANDARD 11 CXX_STANDARD 11 LINKER_LANGUAGE CXX EXCLUDE_FROM_ALL ON)
+		if(NOT TARGET arqulators-spirv)
+			arqulators_glslang()
+			arqulators_spirv_sources(sources)
+			add_executable(arqulators-spirv ${sources})
+			target_include_directories(arqulators-spirv PRIVATE ${ARQULATORS_SPIRV_CROSS_DIR})
+			target_link_libraries(arqulators-spirv arqulators-glslang)
+			set_target_properties(arqulators-spirv PROPERTIES C_STANDARD 11 CXX_STANDARD 11 LINKER_LANGUAGE CXX EXCLUDE_FROM_ALL ON)
 		endif()
-		set(${COMMAND} armulators-spirv PARENT_SCOPE)
-		set(${DEPENDS} armulators-spirv PARENT_SCOPE)
+		set(${COMMAND} arqulators-spirv PARENT_SCOPE)
+		set(${DEPENDS} arqulators-spirv PARENT_SCOPE)
 	else()
-		set(dir ${CMAKE_BINARY_DIR}/armulators-spirv-host)
-		set(tool ${dir}/armulators-spirv)
-		if(NOT TARGET armulators-spirv-host)
+		set(dir ${CMAKE_BINARY_DIR}/arqulators-spirv-host)
+		set(tool ${dir}/arqulators-spirv)
+		if(NOT TARGET arqulators-spirv-host)
 			include(ExternalProject)
 			# Configure it with the build machine's own compilers. The toolchain file, and CC, CXX and their
 			# flags when they're set, belong to this build, so they're left out.
-			ExternalProject_Add(armulators-spirv-host
-				SOURCE_DIR ${ARMULATORS_SPIRV_SOURCE_DIR}
+			ExternalProject_Add(arqulators-spirv-host
+				SOURCE_DIR ${ARQULATORS_SPIRV_SOURCE_DIR}
 				BINARY_DIR ${dir}
 				CONFIGURE_COMMAND ${CMAKE_COMMAND} -E env --unset=CC --unset=CXX --unset=CFLAGS --unset=CXXFLAGS --unset=LDFLAGS
 					${CMAKE_COMMAND} -G ${CMAKE_GENERATOR} -DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}
-					-DCMAKE_BUILD_TYPE=Release -DARMULATORS_GLSLANG_DIR=${ARMULATORS_GLSLANG_DIR}
-					-DARMULATORS_SPIRV_CROSS_DIR=${ARMULATORS_SPIRV_CROSS_DIR} ${ARMULATORS_SPIRV_SOURCE_DIR}
-				BUILD_COMMAND ${CMAKE_COMMAND} --build . --target armulators-spirv
+					-DCMAKE_BUILD_TYPE=Release -DARQULATORS_GLSLANG_DIR=${ARQULATORS_GLSLANG_DIR}
+					-DARQULATORS_SPIRV_CROSS_DIR=${ARQULATORS_SPIRV_CROSS_DIR} ${ARQULATORS_SPIRV_SOURCE_DIR}
+				BUILD_COMMAND ${CMAKE_COMMAND} --build . --target arqulators-spirv
 				INSTALL_COMMAND ""
 				BUILD_BYPRODUCTS ${tool})
 		endif()
 		set(${COMMAND} ${tool} PARENT_SCOPE)
-		set(${DEPENDS} armulators-spirv-host ${tool} PARENT_SCOPE)
+		set(${DEPENDS} arqulators-spirv-host ${tool} PARENT_SCOPE)
 	endif()
 endfunction()
 
-function(armulators_spirv TARGET)
+function(arqulators_spirv TARGET)
 	cmake_parse_arguments(ARG "" "PREFIX;VULKAN" "DEFINES;INCLUDES;DEPENDS" ${ARGN})
-	armulators_spirv_tool(tool toolDepends)
+	arqulators_spirv_tool(tool toolDepends)
 	set(out ${CMAKE_CURRENT_BINARY_DIR}/${TARGET}-spirv)
 	file(MAKE_DIRECTORY ${out})
 	set(args)
