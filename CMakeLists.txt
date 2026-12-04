@@ -48,13 +48,22 @@ if(NOT TARGET chdr-static)
 	add_subdirectory(deps/libchdr EXCLUDE_FROM_ALL)
 endif()
 
+# A .zip's members read where they are (disc/inplace.h): the discs in archives below, and the other files
+# a game brings in its zip (arqSNES's MSU-1 tracks).
+add_library(arqulators-zip STATIC EXCLUDE_FROM_ALL disc/inplace.c)
+target_include_directories(arqulators-zip PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/disc
+	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/libchdr/deps/miniz-3.1.1)
+target_link_libraries(arqulators-zip PUBLIC miniz Threads::Threads)
+target_compile_options(arqulators-zip PRIVATE -O2)
+set_target_properties(arqulators-zip PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # Compact discs (disc/): the images arqPSX and arqSAT read, their tables of contents and subchannel
 # (disc.h), and discs in a .zip or .7z read in place or unpacked (archive.h).
-add_library(arqulators-disc STATIC EXCLUDE_FROM_ALL disc/disc.c disc/archive.c disc/inplace.c disc/unpack.c deps/lz4/lz4.c)
+add_library(arqulators-disc STATIC EXCLUDE_FROM_ALL disc/disc.c disc/archive.c disc/unpack.c deps/lz4/lz4.c)
 target_include_directories(arqulators-disc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/disc
 	PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/libchdr/deps/miniz-3.1.1 ${CMAKE_CURRENT_SOURCE_DIR}/deps/lz4
 	${CMAKE_CURRENT_SOURCE_DIR}/deps/7zip)
-target_link_libraries(arqulators-disc PUBLIC chdr-static miniz arqulators-archive Threads::Threads m)
+target_link_libraries(arqulators-disc PUBLIC arqulators-zip chdr-static miniz arqulators-archive Threads::Threads m)
 target_compile_options(arqulators-disc PRIVATE -O2)
 set_target_properties(arqulators-disc PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
