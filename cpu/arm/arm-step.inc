@@ -21,6 +21,23 @@
 //   ARM_FETCH_NEEDED(ctx, pc, thumb)           false when the emulator refilled the pipeline itself
 //   ARM_BLOCK_ADDRESS(ctx, address)            the address LDM and STM access for a register
 //   ARM_IRQ_TAKEN(ctx, returnPc)               an IRQ is being taken; the code carries on at returnPc
+// and, where the emulator needs them:
+//   ARM_VECTOR_BASE(ctx)                       where the exception vectors are (0 if not defined)
+//   ARM_INTERWORK(ctx)                         ARMv5TE: whether loads into the PC switch to Thumb
+//                                              on bit 0 (1 if not defined; CP15's control bit 15
+//                                              turns it off on the ARM946E-S)
+//   ARM_CP_READ(ctx, opcode, value)            ARM_COPROCESSOR: MRC; sets *value, false if undefined
+//   ARM_CP_WRITE(ctx, opcode, value)           MCR; false if undefined
+
+#ifndef ARM_V5TE
+#define ARM_V5TE 0
+#endif
+#ifndef ARM_COPROCESSOR
+#define ARM_COPROCESSOR 0
+#endif
+#ifndef ARM_INTERWORK
+#define ARM_INTERWORK(ctx) 1
+#endif
 
 static uint32_t ARM(ror32)(uint32_t value, unsigned rotate) {
 	rotate &= 31;
@@ -65,7 +82,11 @@ static void ARM(exception)(ARM_CTX ctx, unsigned mode, uint32_t vector, uint32_t
 	cpu->cpsr = (cpsr & ~(0x1Fu | PSR_T)) | mode | PSR_I;
 	cpu->spsr = cpsr;
 	cpu->r[14] = lr;
+#ifdef ARM_VECTOR_BASE
+	cpu->r[15] = ARM_VECTOR_BASE(ctx) + vector;
+#else
 	cpu->r[15] = vector;
+#endif
 	ARM(stepReload)(ctx);
 }
 
@@ -379,8 +400,10 @@ static void ARM(mul)(ARM_CTX ctx, const struct Inst* in) {
 	cpu->r[in->rd] = d;
 	if (in->setFlags) {
 		ARM(setNz)(cpu, d);
+#if !ARM_V5TE
 		bool carry = stages == 4 ? ARM(cpuMultiplyCarryFull)(multiplier) : ARM(cpuMultiplyCarryLow)(multiplicand, multiplier, accum);
 		cpu->cpsr = (cpu->cpsr & ~PSR_C) | (carry ? PSR_C : 0);
+#endif
 	}
 }
 
@@ -409,10 +432,60 @@ static void ARM(mulLong)(ARM_CTX ctx, const struct Inst* in) {
 	cpu->r[in->rd] = d;
 	cpu->r[in->rdHi] = d >> 32;
 	if (in->setFlags) {
+#if ARM_V5TE
+		// ARMv5 leaves C and V alone.
+		cpu->cpsr = (cpu->cpsr & ~(PSR_N | PSR_Z)) | ((d >> 32) & PSR_N) | (d ? 0 : PSR_Z);
+#else
 		bool carry = stages == 4 ? ARM(cpuMultiplyCarryHigh)(multiplicand, multiplier, accumHi, in->signedMul) : ARM(cpuMultiplyCarryLow)(multiplicand, multiplier, accumLo);
 		cpu->cpsr = (cpu->cpsr & ~(PSR_N | PSR_Z | PSR_C)) | ((d >> 32) & PSR_N) | (d ? 0 : PSR_Z) | (carry ? PSR_C : 0);
+#endif
 	}
 }
+
+#if ARM_V5TE
+// A loaded PC picks the instruction set from its bit 0, unless CP15 has that turned off.
+static void ARM(interwork)(ARM_CTX ctx) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	if (ARM_INTERWORK(ctx)) {
+		if (cpu->r[15] & 1) {
+			cpu->cpsr |= PSR_T;
+		} else {
+			cpu->cpsr &= ~PSR_T;
+		}
+	}
+}
+
+// LDRD and STRD: two words at the word-aligned address and the one after it, the base written back
+// after both.
+static void ARM(memDouble)(ARM_CTX ctx, const struct Inst* in, uint32_t address, uint32_t moved) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	address &= ~3u;
+	if (in->load) {
+		uint32_t lo = ARM_READ(ctx, address, 4, false);
+		uint32_t hi = ARM_READ(ctx, address + 4, 4, true);
+		if (in->writeback) {
+			cpu->r[in->rn] = moved;
+		}
+		ARM_IDLE(ctx);
+		cpu->r[in->rd] = lo;
+		cpu->r[in->rd + 1] = hi;
+		if (in->rd + 1 == 15) {
+			ARM(interwork)(ctx);
+			ARM(stepReload)(ctx);
+		}
+		return;
+	}
+	uint32_t hi = cpu->r[in->rd + 1];
+	if (in->rd + 1 == 15) {
+		hi += 4;
+	}
+	ARM_WRITE(ctx, address, cpu->r[in->rd], 4, false);
+	ARM_WRITE(ctx, address + 4, hi, 4, true);
+	if (in->writeback) {
+		cpu->r[in->rn] = moved;
+	}
+}
+#endif
 
 // Runs a single load or store. The base is written back after the access; a load then takes an
 // internal cycle before the register is written, which is when a loaded PC takes effect.
@@ -426,11 +499,22 @@ static void ARM(mem)(ARM_CTX ctx, const struct Inst* in) {
 	uint32_t moved = in->up ? base + offset : base - offset;
 	uint32_t address = in->pre ? moved : base;
 	cpu->fetchSeq = false;
+#if ARM_V5TE
+	if (in->size == 8) {
+		ARM(memDouble)(ctx, in, address, moved);
+		return;
+	}
+#endif
 	if (in->load) {
 		uint32_t value = ARM_READ(ctx, address, in->size, false);
 		if (in->signExtend) {
+#if ARM_V5TE
+			// The bus reads a halfword from the aligned address.
+			if (in->size == 1) {
+#else
 			// A signed halfword load from an odd address reads the byte there, sign-extended.
 			if (in->size == 1 || (address & 1)) {
+#endif
 				value = (uint32_t) (int8_t) value;
 			} else {
 				value = (uint32_t) (int16_t) value;
@@ -442,6 +526,9 @@ static void ARM(mem)(ARM_CTX ctx, const struct Inst* in) {
 		ARM_IDLE(ctx);
 		cpu->r[in->rd] = value;
 		if (in->rd == 15) {
+#if ARM_V5TE
+			ARM(interwork)(ctx);
+#endif
 			ARM(stepReload)(ctx);
 		}
 		return;
@@ -474,6 +561,15 @@ static void ARM(swap)(ARM_CTX ctx, const struct Inst* in) {
 static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
 	uint16_t list = in->list;
+#if ARM_V5TE
+	// ARMv5 transfers nothing for an empty list, but still moves the base as sixteen registers would.
+	if (!list) {
+		if (in->writeback) {
+			cpu->r[in->rn] += in->up ? 0x40 : -0x40;
+		}
+		return;
+	}
+#endif
 	// An empty list moves the base as sixteen registers would, and transfers r15.
 	int count = list ? __builtin_popcount(list) : 16;
 	if (!list) {
@@ -500,9 +596,11 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 		uint32_t at = ARM_BLOCK_ADDRESS(ctx, address);
 		if (in->load) {
 			uint32_t value = ARM_READ(ctx, at, 4, seq);
+#if !ARM_V5TE
 			if (in->writeback && !seq) {
 				cpu->r[in->rn] = moved;
 			}
+#endif
 			cpu->r[i] = value;
 		} else {
 			uint32_t value = cpu->r[i];
@@ -510,9 +608,11 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 				value += in->thumb ? 2 : 4;
 			}
 			ARM_WRITE(ctx, at, value, 4, seq);
+#if !ARM_V5TE
 			if (in->writeback && !seq) {
 				cpu->r[in->rn] = moved;
 			}
+#endif
 		}
 		if (!pre) {
 			address += 4;
@@ -525,10 +625,23 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 	if (userBank) {
 		ARM(cpuSetPrivilegeMode)(ctx, mode);
 	}
+#if ARM_V5TE
+	// ARMv5 writes the base back after the transfers: a stored base is the old one, and a loaded base
+	// is kept only when it is the last of several registers.
+	uint32_t const self = 1u << in->rn;
+	if (in->writeback && !(in->load && (list & self) && list != self && (list >> in->rn) == 1)) {
+		cpu->r[in->rn] = moved;
+	}
+#endif
 	if (in->load && (list & 0x8000)) {
 		if (in->userBank && ARM(cpuModeHasSpsr)(cpu->cpsr & 0x1F)) {
 			ARM(cpuWriteCpsr)(ctx, cpu->spsr);
 		}
+#if ARM_V5TE
+		else {
+			ARM(interwork)(ctx);
+		}
+#endif
 		ARM(stepReload)(ctx);
 	}
 }
@@ -537,6 +650,12 @@ static void ARM(block)(ARM_CTX ctx, const struct Inst* in) {
 static void ARM(bx)(ARM_CTX ctx, const struct Inst* in) {
 	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
 	uint32_t target = cpu->r[in->rm];
+#if ARM_V5TE
+	// BLX: the return address, read after the target so BLX R14 works.
+	if (in->link) {
+		cpu->r[14] = in->thumb ? (in->address + 2) | 1 : in->address + 4;
+	}
+#endif
 	if (target & 1) {
 		cpu->cpsr |= PSR_T;
 	} else {
@@ -563,6 +682,108 @@ static void ARM(msr)(ARM_CTX ctx, const struct Inst* in) {
 		ARM(stepRefetch)(ctx);
 	}
 }
+
+#if ARM_V5TE
+// Clamps to the signed 32-bit range, setting Q when it had to.
+static uint32_t ARM(saturate)(ARM_CPU_TYPE* cpu, int64_t value) {
+	if (value > INT32_MAX) {
+		cpu->cpsr |= PSR_Q;
+		return INT32_MAX;
+	}
+	if (value < INT32_MIN) {
+		cpu->cpsr |= PSR_Q;
+		return (uint32_t) INT32_MIN;
+	}
+	return (uint32_t) value;
+}
+
+// QADD, QSUB, QDADD and QDSUB: Rm plus or minus Rn (doubled first, and saturated on its own, for the
+// D forms), saturated.
+static void ARM(qalu)(ARM_CTX ctx, const struct Inst* in) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	int64_t n = (int32_t) cpu->r[in->rn];
+	if (in->op & 2) {
+		n = (int32_t) ARM(saturate)(cpu, n * 2);
+	}
+	int64_t m = (int32_t) cpu->r[in->rm];
+	cpu->r[in->rd] = ARM(saturate)(cpu, (in->op & 1) ? m - n : m + n);
+}
+
+// The halfword multiplies, which leave NZCV alone. Bit 5 of the opcode picks Rm's top half, bit 6
+// Rs's. SMLAxy and SMLAWy set Q when their addition overflows, without saturating.
+static void ARM(smul)(ARM_CTX ctx, const struct Inst* in) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	uint32_t const m = cpu->r[in->rm];
+	uint32_t const sv = cpu->r[in->rs];
+	int32_t const x = (int16_t) ((in->opcode & 0x20) ? m >> 16 : m);
+	int32_t const y = (int16_t) ((in->opcode & 0x40) ? sv >> 16 : sv);
+	switch (in->op) {
+	case 0x8: {
+		uint32_t const product = (uint32_t) (x * y);
+		uint32_t const accum = cpu->r[in->rn];
+		uint32_t const sum = product + accum;
+		if (~(product ^ accum) & (product ^ sum) & 0x80000000u) {
+			cpu->cpsr |= PSR_Q;
+		}
+		cpu->r[in->rd] = sum;
+		break;
+	}
+	case 0x9: {
+		uint32_t const product = (uint32_t) (((int64_t) (int32_t) m * y) >> 16);
+		if (in->opcode & 0x20) {
+			cpu->r[in->rd] = product;
+			break;
+		}
+		uint32_t const accum = cpu->r[in->rn];
+		uint32_t const sum = product + accum;
+		if (~(product ^ accum) & (product ^ sum) & 0x80000000u) {
+			cpu->cpsr |= PSR_Q;
+		}
+		cpu->r[in->rd] = sum;
+		break;
+	}
+	case 0xA: {
+		// RdHi is in the Rd field, RdLo in the accumulator's.
+		uint64_t sum = ((uint64_t) cpu->r[in->rd] << 32 | cpu->r[in->rn]) + (uint64_t) (int64_t) (x * y);
+		cpu->r[in->rn] = (uint32_t) sum;
+		cpu->r[in->rd] = (uint32_t) (sum >> 32);
+		ARM_IDLE(ctx);
+		break;
+	}
+	default:
+		cpu->r[in->rd] = (uint32_t) (x * y);
+		break;
+	}
+}
+#endif
+
+#if ARM_COPROCESSOR
+// MRC and MCR. MRC to r15 sets the flags from the value's top four bits; MCR from r15 sends the PC
+// 12 ahead.
+static void ARM(coproc)(ARM_CTX ctx, const struct Inst* in) {
+	ARM_CPU_TYPE* cpu = ARM_CPU(ctx);
+	if (in->load) {
+		uint32_t value;
+		if (!ARM_CP_READ(ctx, in->opcode, &value)) {
+			ARM(exception)(ctx, MODE_UNDEFINED, 0x04, in->address + 4);
+			return;
+		}
+		if (in->rd == 15) {
+			cpu->cpsr = (cpu->cpsr & 0x0FFFFFFF) | (value & 0xF0000000);
+		} else {
+			cpu->r[in->rd] = value;
+		}
+		return;
+	}
+	uint32_t value = cpu->r[in->rd];
+	if (in->rd == 15) {
+		value += 4;
+	}
+	if (!ARM_CP_WRITE(ctx, in->opcode, value)) {
+		ARM(exception)(ctx, MODE_UNDEFINED, 0x04, in->address + 4);
+	}
+}
+#endif
 
 // Runs one decoded instruction whose fetch has been done and whose condition passed. Also called
 // straight from compiled code for the instructions it leaves to this CPU.
@@ -617,6 +838,41 @@ void ARM(stepExecute)(ARM_CTX ctx, const struct Inst* in) {
 	case I_SWI:
 		ARM(exception)(ctx, MODE_SUPERVISOR, 0x08, in->address + width);
 		break;
+#if ARM_V5TE
+	case I_BLX:
+		cpu->r[14] = in->address + 4;
+		cpu->cpsr |= PSR_T;
+		cpu->r[15] = in->target;
+		ARM(stepReload)(ctx);
+		break;
+	case I_BLX2: {
+		uint32_t target = (cpu->r[14] + in->target) & ~3u;
+		cpu->r[14] = (in->address + 2) | 1;
+		cpu->cpsr &= ~PSR_T;
+		cpu->r[15] = target;
+		ARM(stepReload)(ctx);
+		break;
+	}
+	case I_CLZ:
+		cpu->r[in->rd] = cpu->r[in->rm] ? (uint32_t) __builtin_clz(cpu->r[in->rm]) : 32;
+		break;
+	case I_QALU:
+		ARM(qalu)(ctx, in);
+		break;
+	case I_SMUL:
+		ARM(smul)(ctx, in);
+		break;
+	case I_BKPT:
+		ARM(exception)(ctx, MODE_ABORT, 0x0C, in->address + 4);
+		break;
+	case I_NOP:
+		break;
+#endif
+#if ARM_COPROCESSOR
+	case I_COPROC:
+		ARM(coproc)(ctx, in);
+		break;
+#endif
 	default:
 		ARM(exception)(ctx, MODE_UNDEFINED, 0x04, in->address + width);
 		break;

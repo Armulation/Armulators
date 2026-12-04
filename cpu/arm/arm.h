@@ -29,6 +29,12 @@
 //   uint32_t mode;                   the mode the banked registers are set up for
 //   bool irqMasked;                  the I flag as the IRQ check sees it
 //   bool fetchSeq;                   whether the next code fetch is sequential
+//
+// Compile-time switches, 0 unless defined:
+//   ARM_V5TE         the ARMv5TE instructions and behaviour (ARM946E-S) instead of ARMv4T
+//   ARM_COPROCESSOR  MCR and MRC go to the emulator (ARM_CP_READ, ARM_CP_WRITE in arm-step.inc)
+//                    instead of being undefined
+//   ARM_VC_CALLS     the Wii U Virtual Console's calls to its emulator go by (arqGBA)
 
 enum {
 	MODE_USER = 0x10,
@@ -74,6 +80,19 @@ enum InstKind {
 	I_SWI,
 	I_UNDEFINED,
 	I_STUB,
+	// ARMv5TE (ARM_V5TE): ARM's BLX to a label (to Thumb) and the second half of Thumb's BLX (to ARM;
+	// BLX to a register is I_BX with link set), CLZ, the saturating QADD, QSUB, QDADD and QDSUB (op 0
+	// to 3), the halfword multiplies (op is bits 24-21 of the opcode, the halves its bits 5 and 6),
+	// BKPT, and PLD, which does nothing. LDRD and STRD are I_MEM with size 8.
+	I_BLX,
+	I_BLX2,
+	I_CLZ,
+	I_QALU,
+	I_SMUL,
+	I_BKPT,
+	I_NOP,
+	// MCR and MRC (ARM_COPROCESSOR), load set for MRC; the coprocessor's fields are in the opcode.
+	I_COPROC,
 };
 
 // In ARM's opcode order, so the field is the value.

@@ -14,6 +14,12 @@
 #ifndef ARM_VC_CALLS
 #define ARM_VC_CALLS 0
 #endif
+#ifndef ARM_V5TE
+#define ARM_V5TE 0
+#endif
+#ifndef ARM_COPROCESSOR
+#define ARM_COPROCESSOR 0
+#endif
 
 static uint32_t ARM(ror32)(uint32_t value, unsigned rotate) {
 	rotate &= 31;
@@ -81,6 +87,22 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 	in->rs = (opcode >> 8) & 0xF;
 	in->kind = I_UNDEFINED;
 
+#if ARM_V5TE
+	// The condition 1111 holds instructions that always run: BLX to a label, with bit 24 for its
+	// halfword, and PLD. The rest are undefined.
+	if (in->cond == 0xF) {
+		in->cond = COND_AL;
+		if ((opcode & 0x0E000000) == 0x0A000000) {
+			in->kind = I_BLX;
+			in->link = true;
+			in->target = address + 8 + ((int32_t) (opcode << 8) >> 6) + ((opcode >> 23) & 2);
+		} else if ((opcode & 0x0D70F000) == 0x0550F000) {
+			in->kind = I_NOP;
+		}
+		return;
+	}
+#endif
+
 	switch ((opcode >> 25) & 7) {
 	// Data processing with a register operand, and the instructions that share its encoding space:
 	// multiplies, SWP, the halfword and signed loads (bits 7 and 4 set), MRS, MSR and BX.
@@ -127,8 +149,18 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 				break;
 			}
 			if (!in->load && in->signExtend) {
-				in->kind = I_UNDEFINED;
-				return;
+#if ARM_V5TE
+				// LDRD and STRD, of an even register and the one after it.
+				if (!(in->rd & 1)) {
+					in->load = !(opcode & 0x20);
+					in->size = 8;
+					in->signExtend = false;
+				} else
+#endif
+				{
+					in->kind = I_UNDEFINED;
+					return;
+				}
 			}
 			if (opcode & 0x00400000) {
 				ARM(immOperand)(&in->op2, ((opcode >> 4) & 0xF0) | (opcode & 0xF));
@@ -142,6 +174,35 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 				in->kind = I_BX;
 				return;
 			}
+#if ARM_V5TE
+			if ((opcode & 0x0FFFFFF0) == 0x012FFF30) {
+				in->kind = I_BX;
+				in->link = true;
+				return;
+			}
+			if ((opcode & 0x0FFF0FF0) == 0x016F0F10) {
+				in->kind = I_CLZ;
+				return;
+			}
+			if ((opcode & 0x0F900FF0) == 0x01000050) {
+				in->kind = I_QALU;
+				in->op = (opcode >> 21) & 3;
+				return;
+			}
+			if ((opcode & 0x0FF000F0) == 0x01200070) {
+				in->kind = in->cond == COND_AL ? I_BKPT : I_UNDEFINED;
+				return;
+			}
+			// The halfword multiplies: Rd in bits 19-16 and the accumulator (or RdLo) in 15-12, as for
+			// MUL.
+			if ((opcode & 0x90) == 0x80) {
+				in->kind = I_SMUL;
+				in->op = (opcode >> 21) & 0xF;
+				in->rd = (opcode >> 16) & 0xF;
+				in->rn = (opcode >> 12) & 0xF;
+				return;
+			}
+#endif
 			if (opcode & 0x10) {
 				return;
 			}
@@ -215,6 +276,12 @@ void ARM(decodeArm)(struct Inst* in, uint32_t address, uint32_t opcode) {
 		if (opcode & 0x01000000) {
 			in->kind = I_SWI;
 		}
+#if ARM_COPROCESSOR
+		else if (opcode & 0x10) {
+			in->kind = I_COPROC;
+			in->load = opcode & 0x00100000;
+		}
+#endif
 #if ARM_VC_CALLS
 		else if (!(opcode & 0x00000F10)) {
 			// CDP p0, a Wii U Virtual Console call.
@@ -333,6 +400,10 @@ void ARM(decodeThumb)(struct Inst* in, uint32_t address, uint16_t opcode) {
 			case 3:
 				in->kind = I_BX;
 				in->rm = hm;
+#if ARM_V5TE
+				// BLX: H1 set.
+				in->link = opcode & 0x80;
+#endif
 				return;
 			}
 		}
@@ -438,6 +509,11 @@ void ARM(decodeThumb)(struct Inst* in, uint32_t address, uint16_t opcode) {
 			in->writeback = true;
 			in->list = (opcode & 0xFF) | ((opcode & 0x100) ? 0x8000 : 0);
 			return;
+#if ARM_V5TE
+		case 0xE:
+			in->kind = I_BKPT;
+			return;
+#endif
 		}
 		return;
 	// STMIA and LDMIA.
@@ -477,6 +553,13 @@ void ARM(decodeThumb)(struct Inst* in, uint32_t address, uint16_t opcode) {
 			ARM(vcCall)(in);
 		}
 #endif
+#if ARM_V5TE
+		// The second half of BLX, which goes to ARM code; an odd offset is undefined.
+		if (!(opcode & 1)) {
+			in->kind = I_BLX2;
+			in->target = (opcode & 0x7FF) << 1;
+		}
+#endif
 		return;
 	// BL is two instructions: the first puts the target's upper bits in LR, the second adds the
 	// rest and swaps LR with the return address.
@@ -498,6 +581,14 @@ bool ARM(instEndsBlock)(const struct Inst* in) {
 	case I_B:
 	case I_BL2:
 	case I_BX:
+#if ARM_V5TE
+	case I_BLX:
+	case I_BLX2:
+	case I_BKPT:
+#endif
+#if ARM_COPROCESSOR
+	case I_COPROC:
+#endif
 	case I_SWI:
 	case I_UNDEFINED:
 	case I_STUB:
