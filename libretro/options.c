@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { VARIABLES_MOST = 64 };
+enum { VARIABLES_MOST = 128 };  // (arqGBA gives about 100 options, arqNES 91)
 
 // Older frontends take each option as "Label; value|value", the default first, made here from the
 // definitions.
