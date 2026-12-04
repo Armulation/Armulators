@@ -19,7 +19,8 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   LibCrypt .sbi, a .ppf) for arqPSX. `archive.h` opens a disc in a .zip or .7z one of four ways: read in
   place (`inplace.c`, through points kept every 2 MiB), or unpacked into RAM, into RAM LZ4-compressed, or
   to storage (`unpack.c`). `inplace.c` alone is `arqulators-zip`, for other files a game brings in its
-  zip (arqSNES's MSU-1 tracks).
+  zip (arqSNES's MSU-1 tracks). `discaudio.h` decodes a cue sheet's Ogg Vorbis, FLAC and MP3 tracks as they're read
+  (`arqulators-discaudio`, arqGEN's).
 - `libretro/`: libretro.h and what a libretro core needs beside its emulator: core options for new
   and old frontends (`options`), soft patches beside the game (`patch`, IPS/UPS/BPS), worker
   threads (`workers`), stick calibration (`stick`), which learns how far a stick reaches all the
@@ -55,7 +56,7 @@ the modes, how hardware behaviour is decided, and how shared code is changed.
   makes `arqulators-glslang`, glslang for a core that compiles shaders as it runs.
 - `deps/`: libretro-common, the LZMA SDK's decoder and rcheevos, as RetroArch carries them (see its
   README), libchdr (`deps/libchdr`, with its zstd, LZMA and miniz) for CHDs, LZ4 (`deps/lz4`) for
-  compressed RAM, glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's
+  compressed RAM, stb_vorbis and dr_mp3 (`deps/audio`) for compressed audio tracks, glslang 16.5.0 (`deps/glslang`, its README), Vulkan's headers 1.4.359 (`deps/vulkan`), AMD's
   Vulkan Memory Allocator 3.5.0 (`deps/vma`) and SPIRV-Cross's GLSL backend (`deps/SPIRV-Cross`, a build
   tool's only).
 - `tests/`: Arqulators' own tests, built when it's built by itself (`cmake -B build`, then `ctest`

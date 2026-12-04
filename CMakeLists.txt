@@ -57,6 +57,15 @@ target_link_libraries(arqulators-zip PUBLIC miniz Threads::Threads)
 target_compile_options(arqulators-zip PRIVATE -O2)
 set_target_properties(arqulators-zip PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
+# A cue sheet's compressed audio tracks (disc/discaudio.h): Ogg Vorbis (stb_vorbis) and MP3 (dr_mp3) from
+# deps/audio, FLAC with libchdr's dr_flac, decoded as they're read.
+add_library(arqulators-discaudio STATIC EXCLUDE_FROM_ALL disc/discaudio.c deps/audio/decoders.c)
+target_include_directories(arqulators-discaudio PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/disc)
+target_link_libraries(arqulators-discaudio PUBLIC chdr-static m)
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/deps/audio/decoders.c PROPERTIES COMPILE_OPTIONS -w)
+target_compile_options(arqulators-discaudio PRIVATE -O2)
+set_target_properties(arqulators-discaudio PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # Compact discs (disc/): the images arqPSX and arqSAT read, their tables of contents and subchannel
 # (disc.h), and discs in a .zip or .7z read in place or unpacked (archive.h).
 add_library(arqulators-disc STATIC EXCLUDE_FROM_ALL disc/disc.c disc/archive.c disc/unpack.c deps/lz4/lz4.c)
