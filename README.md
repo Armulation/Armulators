@@ -25,9 +25,6 @@ Code shared by the Arqulation emulators: arqATR, arqGBA, arqGEN, arqN64, arqNES,
 - `tools/`: `retrorun` and `lrshot`, which run any libretro core headless and save its pictures (lrshot
   also on OpenGL ES, for cores that draw on the GPU), for an emulator's checks and comparisons. An
   emulator that sets `ARQULATORS_TOOLS` gets them in its build folder.
-- `vkgl/`: the GL that a core's GL renderer uses, done with Vulkan, its shaders compiled by glslang
-  (`glslang.cmake`). The core builds it from a copy, with the Vulkan headers and glslang's sources;
-  `libretro/vulkan/libretro_vulkan.h` is libretro's Vulkan interface for it.
 - `app/`: the standalone app, a libretro core linked into an SDL2 program, with menus, save states,
   rewind, netplay, cheats, achievements, on-screen controls, controller bindings to buttons or stick
   directions (each with an alternate), and core options and controls kept for one game. An emulator
@@ -81,12 +78,9 @@ if(EMU_APP)
 endif()
 ```
 
-Hardware frames stay on the GPU when the SDL renderer supports shared GL textures. Vulkan
-cores can opt into `libretro/vulkan-present.h` and pass its optional `VkglSharing` interface to
-`vkglCreate`. The core exports linear DMA-BUF pictures; the app imports them through EGL, with
-explicit Vulkan/foreign queue ownership and GL completion before a slot is reused. This requires
-Linux DMA-BUF export/import on the same GPU. Unsupported drivers use CPU presentation; large
-uncached downloads use two slots. Screenshots and state thumbnails download on demand, and
+A GL core's frames stay on the GPU when the SDL renderer supports shared GL textures (under gfx's
+drivers, gfx draws them itself). A Vulkan core's frames on SDL's renderer are read back to the CPU;
+large uncached downloads use two slots. Screenshots and state thumbnails download on demand, and
 recording uses immediate downloads to preserve frame order. RetroArch uses its existing interface.
 
 For reproducible timing, `--benchmark FRAMES CSV game` runs every frame without pacing and

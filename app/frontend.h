@@ -11,7 +11,6 @@
 
 #include "app-info.h"
 #include "libretro.h"
-#include "../libretro/vulkan-present.h"
 
 #include <SDL.h>
 #include <stdbool.h>
@@ -338,21 +337,7 @@ const void* hwRead(unsigned width, unsigned height);
 const void* hwReadFrame(unsigned width, unsigned height, bool buffered);
 bool hwCanPresent(void);
 bool hwPresent(SDL_Texture* texture, unsigned width, unsigned height);
-struct HwSharedImage {
-	uint64_t id;
-	int fd;
-	unsigned width, height;
-	uint64_t offset, pitch, serial;
-};
-bool hwSharedStart(void);
-void hwSharedStop(void);
-bool hwSharedReady(void);
-bool hwSharedPresent(SDL_Texture* texture, unsigned index, const struct HwSharedImage* image);
-bool hwVulkanCanPresent(void);
-bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height);
-void hwVulkanRendererReady(void);
 void hwRendererGoing(void);
-void hwRendererReady(void);
 // Download a hardware picture only when screenshots, states or recording need it.
 bool pictureRead(void);
 // hwEnvironment handles a Vulkan core's environment calls, for gfx's device or vulkan.c's. hwVulkan says

@@ -9,7 +9,7 @@
 // barriers and submits them. Vulkan is called through a function table per device (built with
 // VK_NO_PROTOTYPES), so the backend's own functions use the gvk prefix.
 //
-// Like the vkgl layers in arqN64 and arqPSX, images stay in the general layout. The frontend gets them in
+// Images stay in the general layout. The frontend gets them in
 // that layout too, so it doesn't change their layout. Work is ordered by a full barrier between one kind
 // of work and the next, such as a pass, a copy or a dispatch. Uploads to a texture or buffer that the
 // chunk's commands haven't used yet go in a separate command buffer that runs before them (early), so

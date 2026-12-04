@@ -7,7 +7,7 @@
 // ways, to decide which way gfx should use:
 //
 //   own        a vkAllocateMemory of its own for each object
-//   slab       vkgl's way: objects up to 256 KB get power-of-two pieces of 2 MB allocations, the rest
+//   slab       objects up to 256 KB get power-of-two pieces of 2 MB allocations, the rest
 //              get their own
 //   vma        AMD's Vulkan Memory Allocator, as gfx uses it (256 MB blocks on a large heap)
 //   vma-32M    VMA with 32 MB blocks, which takes less memory up front but makes more allocations
@@ -204,7 +204,7 @@ static bool make(int method, bool image, VkDeviceSize size, struct Object* o) {
 	while (((VkDeviceSize) 1 << piece) < req.size || ((VkDeviceSize) 1 << piece) < req.alignment) {
 		++piece;
 	}
-	// Only images go in slabs, as in vkgl. Buffers next to images in a slab would have to respect the GPU's
+	// Only images go in slabs. Buffers next to images in a slab would have to respect the GPU's
 	// granularity.
 	if (method == SLAB && image && piece <= SLAB_MAX) {
 		if (!slabTake(piece, type, o)) {

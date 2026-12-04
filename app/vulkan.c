@@ -15,11 +15,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pixels.h"
-#include "../vkgl/vkgl.h"
 
 #define INSTANCE_FUNCTIONS(X) \
 	X(DestroyInstance) X(EnumeratePhysicalDevices) X(GetPhysicalDeviceProperties) \
- X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties) X(CreateDevice) X(GetDeviceProcAddr) X(EnumerateDeviceExtensionProperties)
+ X(GetPhysicalDeviceQueueFamilyProperties) X(GetPhysicalDeviceMemoryProperties) X(CreateDevice) X(GetDeviceProcAddr)
 #define DEVICE_FUNCTIONS(X) \
 	X(DestroyDevice) X(GetDeviceQueue) X(DeviceWaitIdle) X(CreateCommandPool) X(DestroyCommandPool) \
 	X(AllocateCommandBuffers) X(ResetCommandPool) X(BeginCommandBuffer) X(EndCommandBuffer) \
@@ -57,10 +56,6 @@ static struct {
 	struct Download downloads[DOWNLOADS];
 	unsigned index, lastSubmitted;
 	unsigned imageIndex;
-	VkDevice sharingDevice;
-	struct VkglSharing sharing;
-	struct HwSharedImage shared[DOWNLOADS];
-	bool sharingLogged;
 	size_t pixelCapacity;
 	uint32_t* pixels;
 	const struct retro_vulkan_image* image;
@@ -96,11 +91,6 @@ static void setImage(void* handle, const struct retro_vulkan_image* image, uint3
 	v.imageIndex = v.index;
 }
 
-static void sharedImage(void* handle, unsigned index, const struct VkglSharedImage* image) {
-	if (index >= DOWNLOADS) return;
-	v.shared[index] = (struct HwSharedImage) { (uint64_t) image->image, image->fd, image->width, image->height, image->offset, image->pitch, image->serial };
-}
-
 bool hwVulkanAsk(struct retro_hw_render_callback* callback) {
 	if (!callback || callback->context_type != RETRO_HW_CONTEXT_VULKAN) return false;
 	v.callback = *callback;
@@ -111,10 +101,6 @@ bool hwVulkanAsk(struct retro_hw_render_callback* callback) {
 bool hwVulkanEnvironment(unsigned command, void* data) {
 	if (!data) return false;
 	switch (command) {
-	case ARQULATORS_ENVIRONMENT_VULKAN_SHARING:
-		if (!hwSharedReady() || v.interface.device != v.sharingDevice) return false;
-		*(const struct VkglSharing**) data = &v.sharing;
-		return true;
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT: {
 		struct retro_hw_render_context_negotiation_interface* support = data;
 		if (support->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN) return false;
@@ -151,7 +137,6 @@ void hwVulkanStop(void) {
 		// Stop the core's worker before destroying anything it can submit work to.
 		if (v.reset && v.callback.context_destroy) v.callback.context_destroy();
 		if (v.DeviceWaitIdle) v.DeviceWaitIdle(v.interface.device);
-		hwSharedStop();
 		for (unsigned i = 0; i < DOWNLOADS; i++) {
 			struct Download* slot = &v.downloads[i];
 			dropBuffer(slot);
@@ -170,35 +155,7 @@ void hwVulkanStop(void) {
 
 static VkDevice createDevice(VkPhysicalDevice gpu, void* opaque, const VkDeviceCreateInfo* info) {
 	VkDevice device = VK_NULL_HANDLE;
-	const char* wanted[] = { "VK_KHR_external_memory", "VK_KHR_external_memory_fd", "VK_EXT_external_memory_dma_buf",
-		"VK_KHR_dedicated_allocation", "VK_KHR_get_memory_requirements2", "VK_EXT_queue_family_foreign" };
-	uint32_t count = 0;
-	bool supported = v.EnumerateDeviceExtensionProperties(gpu, NULL, &count, NULL) == VK_SUCCESS;
-	VkExtensionProperties* available = supported ? calloc(count, sizeof *available) : NULL;
-	supported = available && v.EnumerateDeviceExtensionProperties(gpu, NULL, &count, available) == VK_SUCCESS;
-	for (unsigned k = 0; supported && k < sizeof wanted / sizeof *wanted; k++) {
-		bool found = false;
-		for (unsigned i = 0; i < count; i++) found |= !strcmp(wanted[k], available[i].extensionName);
-		supported &= found;
-	}
-	free(available);
-	const char** extensions = supported ? calloc(info->enabledExtensionCount + sizeof wanted / sizeof *wanted, sizeof *extensions) : NULL;
-	VkDeviceCreateInfo extra = *info;
-	if (extensions) {
-		for (unsigned i = 0; i < info->enabledExtensionCount; i++) extensions[i] = info->ppEnabledExtensionNames[i];
-		for (unsigned k = 0; k < sizeof wanted / sizeof *wanted; k++) {
-			bool found = false;
-			for (unsigned i = 0; i < extra.enabledExtensionCount; i++) found |= !strcmp(wanted[k], extensions[i]);
-			if (!found) extensions[extra.enabledExtensionCount++] = wanted[k];
-		}
-		extra.ppEnabledExtensionNames = extensions;
-	}
-	VkResult result = v.CreateDevice(gpu, &extra, NULL, &device);
-	if (result == VK_SUCCESS && extensions) v.sharingDevice = device;
-	else if (result != VK_SUCCESS && extensions) result = v.CreateDevice(gpu, info, NULL, &device);
-	free(extensions);
-	if (result != VK_SUCCESS) return VK_NULL_HANDLE;
-	return device;
+	return v.CreateDevice(gpu, info, NULL, &device) == VK_SUCCESS ? device : VK_NULL_HANDLE;
 }
 
 static VkInstance createInstance(void* opaque, const VkInstanceCreateInfo* info) {
@@ -282,8 +239,6 @@ bool hwVulkanStart(const struct retro_game_geometry* geometry) {
 		if (v.CreateFence(core.device, &fence, NULL, &slot->fence) != VK_SUCCESS) goto fail;
 	}
 	v.lastSubmitted = UINT32_MAX;
-	v.sharing = (struct VkglSharing) { &v, sharedImage };
-	if (v.sharingDevice == core.device) hwSharedStart();
 	v.interface.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
 	v.interface.interface_version = RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION;
 	v.interface.handle = &v;
@@ -436,69 +391,6 @@ const void* hwVulkanRead(unsigned width, unsigned height) {
 	return hwVulkanReadFrame(width, height, false);
 }
 
-bool hwVulkanCanPresent(void) {
-	return v.interface.device && hwSharedReady() && v.image && v.imageIndex < DOWNLOADS &&
-		v.shared[v.imageIndex].fd >= 0 && v.shared[v.imageIndex].id == (uint64_t) v.image->create_info.image;
-}
-
-void hwVulkanRendererReady(void) {
-	if (v.interface.device && v.interface.device == v.sharingDevice && hwSharedStart()) v.sharing.image = sharedImage;
-}
-
-static bool sharedOwnership(struct Download* slot, bool release) {
-	if (!waitDownload(slot)) return false;
-	VkDevice device = v.interface.device;
-	if (v.ResetCommandPool(device, slot->pool, 0) != VK_SUCCESS || v.ResetFences(device, 1, &slot->fence) != VK_SUCCESS) return false;
-	VkCommandBufferBeginInfo begin = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-	if (v.BeginCommandBuffer(slot->command, &begin) != VK_SUCCESS) return false;
-	VkImageMemoryBarrier barrier = { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-		.srcAccessMask = release ? VK_ACCESS_MEMORY_WRITE_BIT : 0,
-		.dstAccessMask = release ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-		.oldLayout = release ? v.image->image_layout : VK_IMAGE_LAYOUT_GENERAL,
-		.newLayout = release ? VK_IMAGE_LAYOUT_GENERAL : v.image->image_layout,
-		.srcQueueFamilyIndex = release ? v.interface.queue_index : VK_QUEUE_FAMILY_FOREIGN_EXT,
-		.dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_FOREIGN_EXT : v.interface.queue_index,
-		.image = v.image->create_info.image, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-	v.CmdPipelineBarrier(slot->command, release ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-		release ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &barrier);
-	if (v.EndCommandBuffer(slot->command) != VK_SUCCESS) return false;
-	VkPipelineStageFlags* stages = v.waitCount ? malloc((size_t) v.waitCount * sizeof *stages) : NULL;
-	if (v.waitCount && !stages) return false;
-	for (unsigned i = 0; i < v.waitCount; i++) stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-	VkSubmitInfo submit = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = v.waitCount,
-		.pWaitSemaphores = v.waits, .pWaitDstStageMask = stages, .commandBufferCount = 1, .pCommandBuffers = &slot->command };
-	lockQueue(NULL);
-	VkResult result = v.QueueSubmit(v.interface.queue, 1, &submit, slot->fence);
-	unlockQueue(NULL);
-	free(stages);
-	if (result != VK_SUCCESS) return false;
-	slot->pending = true; v.waitCount = 0;
-	return !release || waitDownload(slot);
-}
-
-bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height) {
-	if (!hwVulkanCanPresent()) return false;
-	const struct HwSharedImage* image = &v.shared[v.imageIndex];
-	if (image->width != width || image->height != height) return false;
-	struct Download* slot = &v.downloads[v.imageIndex];
-	if (!sharedOwnership(slot, true)) return false;
-	bool shown = hwSharedPresent(texture, v.imageIndex, image);
-	if (!sharedOwnership(slot, false)) return false;
-	if (!shown) {
-		SDL_Log("%s: Vulkan image import unavailable; using CPU presentation", APP_NAME);
-		v.sharing.image = NULL;
-		hwSharedStop();
-		return false;
-	}
-	if (v.newImage) {
-		v.lastSubmitted = UINT32_MAX;
-		v.index = (v.index + 1) % DOWNLOADS;
-		v.newImage = false;
-	}
-	if (!v.sharingLogged) { SDL_Log("%s: Vulkan GPU image sharing active", APP_NAME); v.sharingLogged = true; }
-	return true;
-}
-
 #else
 bool hwVulkanAsk(struct retro_hw_render_callback* callback) { return false; }
 bool hwVulkanEnvironment(unsigned command, void* data) { return false; }
@@ -508,7 +400,4 @@ bool hwVulkanResize(const struct retro_game_geometry* geometry) { return true; }
 void hwVulkanStop(void) {}
 const void* hwVulkanRead(unsigned width, unsigned height) { return NULL; }
 const void* hwVulkanReadFrame(unsigned width, unsigned height, bool buffered) { return NULL; }
-bool hwVulkanCanPresent(void) { return false; }
-bool hwVulkanPresent(SDL_Texture* texture, unsigned width, unsigned height) { return false; }
-void hwVulkanRendererReady(void) {}
 #endif

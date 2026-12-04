@@ -454,7 +454,6 @@ static bool environment(unsigned command, void* data) {
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
 	case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
 	case RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE:
-	case ARQULATORS_ENVIRONMENT_VULKAN_SHARING:
 		return hwEnvironment(command, data);
 	case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
 		return true;
@@ -1775,7 +1774,6 @@ void recreateRenderer(void) {
 	if (!app.renderer) {
 		app.renderer = SDL_CreateRenderer(app.window, -1, SDL_RENDERER_SOFTWARE);
 	}
-	hwRendererReady();
 	// The next frame makes the game's texture again.
 	app.gameWidth = 0;
 	uiRecreateTextures();
